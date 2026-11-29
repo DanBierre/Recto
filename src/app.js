@@ -40,7 +40,22 @@ const view = new EditorView({ parent: $('#editor') });
 
 const stateOf = d => (d === active ? view.state : d.state);
 const textOf = d => stateOf(d).doc;
-const isDirty = d => (d.path ? !textOf(d).eq(d.saved) : textOf(d).length > 0);
+// The first run opens a short note, so there's something to try the buttons on. Left as it is, it doesn't count as unsaved, so closing it never asks.
+const WELCOME = `# Welcome to Recto
+
+Hey, thanks for giving it a go. This is a normal note, so type over it, save it or close it.
+
+## A few things to try
+
+- **Preview** at the top right shows this note as a page. Or press \`Ctrl+Shift+M\`.
+- **Export** saves it as a PDF, a web page, a Word document or plain text. You can print from there too.
+- \`Ctrl+P\` finds a file in an open folder.
+- \`Ctrl+Shift+P\` opens the command palette. Every setting lives there, so type what you want to change.
+- \`F11\` hides everything but the page.
+
+That's about it. Have fun.
+`;
+const isDirty = d => (d.path ? !textOf(d).eq(d.saved) : textOf(d).length > 0 && !(d.title === 'Welcome.md' && textOf(d).toString() === WELCOME));
 const docName = d => (d.path ? basename(d.path) : d.title || 'untitled');
 
 function makeState(d, text, selection) {
@@ -1717,6 +1732,12 @@ emptyEl.addEventListener('click', e => {
 });
 
 // ---------- start ----------
+function openWelcome() {
+  const d = newDoc({ text: WELCOME, title: 'Welcome.md' });
+  docs.push(d);
+  activate(d);
+}
+
 (async () => {
   const st = await api.loadState();
   settings = { ...settings, ...st.settings };
@@ -1728,6 +1749,7 @@ emptyEl.addEventListener('click', e => {
   if (settings.folder) loadFolderFiles();
   // A blank start opens a fresh page even when unsaved drafts came back, unless a file was opened.
   if (settings.startBlank && !st.files.length) newFile();
+  else if (!settings.setupDone && !docs.length) openWelcome();
   else if (!active) activate(null);
   document.body.classList.add('ready');
   if (!settings.setupDone) openSetup();
