@@ -149,6 +149,7 @@ function activate(d, { focus = true } = {}) {
     requestAnimationFrame(() => { view.scrollDOM.scrollTop = d.scroll; });
   }
   emptyEl.hidden = !!d;
+  $('#export').hidden = !d || !!d.view;
   renderViewer();
   renderSplit();
   // Focus only once the editor is visible, or the first file from the welcome screen gets no cursor.
@@ -1648,6 +1649,7 @@ window.addEventListener('wheel', e => {
 document.addEventListener('palette-closed', () => { if (active && document.activeElement === document.body) view.focus(); });
 
 $('#brand').addEventListener('click', openCommands);
+$('#export').addEventListener('click', openExport);
 emptyEl.addEventListener('click', e => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'new') newFile();

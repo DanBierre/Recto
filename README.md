@@ -67,6 +67,7 @@ The first time it runs, Recto asks a few quick questions (theme, layout, font, r
 
 - Tabs that come back after a restart, unsaved ones included
 - Syntax highlighting for the usual languages
+- **Print, or export to PDF, a web page, a Word document or plain text.** Use the round export button at the top right, or `Ctrl+Shift+E`
 - Go to file, go to line, go to symbol and a command palette
 - Find and replace, plus find in files across an open folder
 - Multiple cursors, column select, move and duplicate lines
@@ -76,7 +77,6 @@ The first time it runs, Recto asks a few quick questions (theme, layout, font, r
 - Word and character counts, and a Wrap button in the status bar
 - Recent files and recent folders on the welcome screen
 - Line tools in the palette: sort, tidy spaces, change case
-- Print, or export to PDF, a web page, a Word document or plain text (`Ctrl+Shift+E`)
 - Turn a CSV into JSON and back again, each into a new tab
 - Opens more than text: pictures and PDFs to look at, CSV files as a table, and the words out of Word files
 - Eight themes to pick from: Paper, Ink, Cloud, Slate, Sage, Forest, Rose and Plum, or follow Windows light and dark
