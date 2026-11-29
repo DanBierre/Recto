@@ -143,13 +143,6 @@ npm run dist
 
 The installer ends up in `release/`. It installs for your user only, so it doesn't need admin rights.
 
-To run the tests:
-
-```bash
-npm test
-npm run check
-```
-
 ## Built with
 
 [Electron](https://www.electronjs.org) and [CodeMirror 6](https://codemirror.net).

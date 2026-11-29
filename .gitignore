@@ -4,3 +4,8 @@ release/
 .unlazy/
 GATES.md
 QUEUE.md
+
+# dev only: kept on the PC, never public
+tests/
+docs/AUDIT.md
+scripts/screenshots.mjs
