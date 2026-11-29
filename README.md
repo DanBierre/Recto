@@ -67,7 +67,8 @@ The first time it runs, Recto asks a few quick questions (theme, layout, font, r
 
 - Tabs that come back after a restart, unsaved ones included
 - Syntax highlighting for the usual languages
-- **Print, or export to PDF, a web page, a Word document or plain text.** Use the round export button at the top right, or `Ctrl+Shift+E`
+- **Print, or export to PDF, a web page, a Word document or plain text.** Click **Export** at the top right, or press `Ctrl+Shift+E`
+- A few labelled buttons at the top right that fit the file: Find and Export on every file, Preview for Markdown, Table and To JSON for CSV, and Split for the rest
 - Go to file, go to line, go to symbol and a command palette
 - Find and replace, plus find in files across an open folder
 - Multiple cursors, column select, move and duplicate lines

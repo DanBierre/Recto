@@ -67,6 +67,7 @@ function renderSplit() {
   if (splitDoc && !docs.includes(splitDoc)) splitDoc = null;
   const on = !!splitDoc && !!active && !showsViewer(active) && !active.view;
   $('#pane').classList.toggle('split', on);
+  renderTools();
   sideEl.hidden = !on;
   if (!on) return;
   sideEl.querySelector('span').textContent = `${docName(splitDoc)} (read only)`;
@@ -149,7 +150,6 @@ function activate(d, { focus = true } = {}) {
     requestAnimationFrame(() => { view.scrollDOM.scrollTop = d.scroll; });
   }
   emptyEl.hidden = !!d;
-  $('#export').hidden = !d || !!d.view;
   renderViewer();
   renderSplit();
   // Focus only once the editor is visible, or the first file from the welcome screen gets no cursor.
@@ -522,6 +522,7 @@ async function restoreSession(session) {
 // ---------- status bar ----------
 function renderStatus() {
   statusEl.textContent = '';
+  renderTools();
   if (!active) return;
   const st = view.state;
   const add = (text, { title, onClick, cls } = {}) => {
@@ -1003,6 +1004,7 @@ function applySettings() {
   if (active) view.dispatch({ effects: docEffects(active) });
   renderSidebar();
   if (settings.preview) renderPreview();
+  renderTools();
   view.requestMeasure();
 }
 
@@ -1085,6 +1087,7 @@ function toggleTable() {
   if (!isCsv(active)) return;
   active.table = !showsViewer(active);
   renderViewer();
+  renderTools();
   renderStatus();
   if (!active.table) view.focus();
   scheduleSession();
@@ -1415,9 +1418,65 @@ function showMenu(x, y, items) {
 
 function closeMenu() {
   menuEl.hidden = true;
+  delete menuEl.dataset.owner;
 }
 
-window.addEventListener('mousedown', e => { if (!menuEl.contains(e.target)) closeMenu(); }, true);
+// The Export button toggles its own menu, so a click on it doesn't count as clicking away.
+window.addEventListener('mousedown', e => { if (!menuEl.contains(e.target) && !e.target.closest?.('#tools .export')) closeMenu(); }, true);
+
+// ---------- tool buttons: a few labelled shortcuts that fit the open file ----------
+const toolsEl = $('#tools');
+const ICONS = {
+  find: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  preview: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
+  split: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
+  json: '<path d="M8 4c-2 0-2 1.5-2 3s0 3-2 5c2 2 2 3.5 2 5s0 3 2 3M16 4c2 0 2 1.5 2 3s0 3 2 5c-2 2-2 3.5-2 5s0 3-2 3"/>',
+  export: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+};
+let toolsKey = '';
+
+function exportMenu(btn) {
+  if (menuEl.dataset.owner === 'export') return closeMenu();
+  const r = btn.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    ...Object.entries(EXPORTS).map(([kind, e]) => ({ label: e.label, key: '.' + e.ext, run: () => exportAs(kind) })),
+    '-',
+    { label: 'Print…', run: () => printDoc() },
+  ]);
+  menuEl.dataset.owner = 'export';
+}
+
+function renderTools() {
+  const d = active;
+  const md = d?.lang === 'markdown';
+  const csv = isCsv(d);
+  // [icon, label, shortcut, run, on]
+  const tools = !d || d.view ? [] : [
+    ['find', 'Find', 'Ctrl+F', () => { if (showsViewer(active)) toggleTable(); openSearchPanel(view); }],
+    md && ['preview', 'Preview', 'Ctrl+Shift+M', () => setSetting('preview', !settings.preview), settings.preview],
+    csv && ['table', 'Table', '', toggleTable, showsViewer(d)],
+    csv && ['json', 'To JSON', '', () => convert(csvToJson, 'json')],
+    !md && !csv && ['split', 'Split', '', () => (splitDoc ? setSplit(null) : splitPicker()), !!splitDoc],
+    ['export', 'Export', 'Ctrl+Shift+E', null],
+  ].filter(Boolean);
+  // Only rebuild when the set changes, since the status bar calls this on every keystroke.
+  const key = tools.map(t => t[0] + (t[4] ? '+' : '')).join();
+  if (key === toolsKey) return;
+  toolsKey = key;
+  toolsEl.textContent = '';
+  for (const [icon, label, keys, run, on] of tools) {
+    const b = document.createElement('button');
+    b.className = icon + (on ? ' on' : '');
+    b.tabIndex = -1;
+    b.title = keys ? `${label} (${keys})` : label;
+    b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[icon]}</svg>`;
+    b.append(label);
+    if (run) b.addEventListener('click', run);
+    else b.addEventListener('mousedown', e => { e.preventDefault(); exportMenu(b); });
+    toolsEl.append(b);
+  }
+}
 window.addEventListener('blur', closeMenu);
 window.addEventListener('resize', closeMenu);
 // A narrower window can push the active tab out of sight.
@@ -1649,7 +1708,6 @@ window.addEventListener('wheel', e => {
 document.addEventListener('palette-closed', () => { if (active && document.activeElement === document.body) view.focus(); });
 
 $('#brand').addEventListener('click', openCommands);
-$('#export').addEventListener('click', openExport);
 emptyEl.addEventListener('click', e => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'new') newFile();
