@@ -80,7 +80,7 @@ function docxText(buf) {
     .replace(/<w:tab\/>/g, '\t')
     .replace(/<w:br\b[^>]*\/>/g, '\n')
     .replace(/<\/w:p>/g, '\n')
-    .replace(/<[^>]+>/g, '')
+    .split('<').map((s, i) => (i ? s.slice(s.indexOf('>') + 1) : s)).join('') // drop each tag, nothing left to nest
     .replace(/&(lt|gt|quot|apos|amp);/g, (_, e) => ENTITIES[e])
     .replace(/&#(x?)([0-9a-f]+);/gi, (_, hex, n) => String.fromCodePoint(parseInt(n, hex ? 16 : 10)));
   return text.replace(/\n{3,}/g, '\n\n').trim() + '\n';

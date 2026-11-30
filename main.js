@@ -183,7 +183,7 @@ function readFile(p) {
     if (st.size > MAX_BYTES) return { path: p, error: 'That file is over 50 MB, which is too big for Recto.' };
     const ext = path.extname(p).slice(1).toLowerCase();
     if (IMAGES.has(ext)) return { path: p, view: 'image', mtime: st.mtimeMs };
-    if (ext === 'pdf') return { path: p, view: 'pdf', mtime: st.mtimeMs };
+    if (ext === 'pdf') return { path: p, view: 'pdf', url: require('url').pathToFileURL(p).href, mtime: st.mtimeMs };
     if (ext === 'docx') {
       const text = docxText(fs.readFileSync(p));
       return text == null ? { path: p, error: "Couldn't read the text in that Word file." } : { path: p, extracted: text, mtime: st.mtimeMs };

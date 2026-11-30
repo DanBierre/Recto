@@ -313,6 +313,7 @@ async function openPath(p, { focus = true, line } = {}) {
     // Images and PDFs are shown, not edited.
     d = newDoc({ path: p, lang: 'text', mtime: r.mtime });
     d.view = r.view;
+    d.url = r.url;
   } else if (r.extracted !== undefined) {
     // A Word file opens as its words in a new untitled tab. The .docx itself is never touched.
     d = newDoc({ text: r.extracted.replace(/\r\n?/g, '\n'), title: basename(p).replace(/\.[^.]+$/, '') + '.txt' });
@@ -509,6 +510,7 @@ async function restoreSession(session) {
         if (!r.view) continue;
         const d = newDoc({ path: s.path, lang: 'text', mtime: r.mtime });
         d.view = r.view;
+        d.url = r.url;
         docs.push(d);
         continue;
       }
@@ -1070,7 +1072,7 @@ function renderViewer() {
     viewerEl.append(img);
   } else if (d.view === 'pdf') {
     const f = document.createElement('iframe');
-    f.src = fileUrl(d.path);
+    f.src = d.url; // from the main process, so it is always a file: address
     f.title = docName(d);
     viewerEl.append(f);
   } else {
