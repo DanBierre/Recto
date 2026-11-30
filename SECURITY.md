@@ -1,0 +1,20 @@
+# Security
+
+Found a security problem in Recto? Thanks for telling us.
+
+## How to report it
+
+1. Open the **Security** tab of this repo.
+2. Click **Report a vulnerability**.
+3. Describe what you found and how to repeat it.
+
+This stays private until it's fixed. Please don't open a public issue for it.
+
+## What to expect
+
+- We'll reply within about a week.
+- We'll fix real problems as soon as we can and say thanks in the release notes, if you want that.
+
+## What counts
+
+Recto is a desktop editor that runs on your own computer. Reports about the app code, how it opens or saves files, or the installer are all welcome.
