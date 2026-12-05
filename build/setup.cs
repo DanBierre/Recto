@@ -208,10 +208,19 @@ class Setup : Form
             return s == null ? null : new StreamReader(s).ReadToEnd();
     }
 
+    [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+
     [STAThread]
     static void Main()
     {
-        Application.EnableVisualStyles();
-        Application.Run(new Setup());
+        // One setup at a time: a slow first start (SmartScreen scans the exe) invites a second double-click.
+        bool first;
+        using (Mutex one = new Mutex(true, @"Local\Recto.Setup", out first))
+        {
+            if (!first) { SetForegroundWindow(FindWindow(null, "Recto Setup")); return; }
+            Application.EnableVisualStyles();
+            Application.Run(new Setup());
+        }
     }
 }

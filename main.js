@@ -1,8 +1,9 @@
 // Recto main process: window, files, settings and session on disk.
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, screen, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, screen, net, nativeImage, globalShortcut } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { decode, encode } = require('./encoding');
+const { addVersion, listVersions, readVersion, historySize, clearHistory } = require('./history.js');
 const { zip, docxText } = require('./zip');
 const { menuCommands } = require('./winmenu');
 const { execFile } = require('child_process');
@@ -10,6 +11,7 @@ const { execFile } = require('child_process');
 const userDir = app.getPath('userData');
 const settingsFile = path.join(userDir, 'settings.json');
 const sessionFile = path.join(userDir, 'session.json');
+const histRoot = path.join(userDir, 'history');
 
 // The app used to be called Fude. Bring its settings and unsaved tabs across once.
 const oldDir = path.join(app.getPath('appData'), 'Fude');
@@ -118,8 +120,28 @@ app.whenReady().then(() => {
   const lang = ['en-NZ', 'en-GB', 'en-AU', 'en-US'].find(l => have.includes(l));
   if (lang) session.defaultSession.setSpellCheckerLanguages([lang]);
   createWindow();
+  if (readJson(settingsFile, {}).quickNote !== false) setQuickNote(true);
 });
 app.on('window-all-closed', () => app.quit());
+
+// Ctrl+Alt+N opens a new note from any app, but only while Recto is open: nothing stays running after.
+const QUICK_NOTE = 'Control+Alt+N';
+function quickNote() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  win.webContents.send('quick-note');
+}
+globalThis.__quickNote = quickNote; // lets the smoke check run the hotkey's path without pressing it
+// False when another app already holds the keys.
+function setQuickNote(on) {
+  if (!on) { globalShortcut.unregister(QUICK_NOTE); return true; }
+  return globalShortcut.isRegistered(QUICK_NOTE) || globalShortcut.register(QUICK_NOTE, quickNote);
+}
+ipcMain.handle('quicknote:set', (_e, on) => setQuickNote(!!on));
+ipcMain.handle('quicknote:status', () => globalShortcut.isRegistered(QUICK_NOTE));
+app.on('will-quit', () => globalShortcut.unregisterAll());
 
 // ---------- state ----------
 ipcMain.handle('state:load', () => {
@@ -209,17 +231,41 @@ function saveError(err) {
   }
 }
 
+// Paste an image into a note: save it as PNG in <note folder>/images, never over an existing file.
+ipcMain.handle('image:save', (_e, notePath, bytes, name) => {
+  try {
+    const img = nativeImage.createFromBuffer(Buffer.from(bytes));
+    if (img.isEmpty()) return { ok: false, error: "That image couldn't be read" };
+    const dir = path.join(path.dirname(notePath), 'images');
+    fs.mkdirSync(dir, { recursive: true });
+    const base = path.basename(String(name), '.png');
+    let file = `${base}.png`;
+    for (let i = 2; fs.existsSync(path.join(dir, file)); i++) file = `${base}-${i}.png`;
+    fs.writeFileSync(path.join(dir, file), img.toPNG(), { flag: 'wx' });
+    return { ok: true, rel: 'images/' + encodeURIComponent(file).replace(/[()]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()) };
+  } catch (err) {
+    return { ok: false, error: `Couldn't save the image: ${err.message}` };
+  }
+});
+
 ipcMain.handle('file:write', (_e, p, content, encoding, bom) => {
   try {
     let buf = encode(content, encoding, bom);
     // Text that Windows-1252 can't hold gets saved as UTF-8 rather than lost.
     if (!buf) { encoding = 'utf8'; bom = false; buf = encode(content, encoding, bom); }
     fs.writeFileSync(p, buf);
+    // Keep a copy for local history after the save returns; never fail or slow the save.
+    setImmediate(() => { try { if (readJson(settingsFile, {}).history !== false) addVersion(histRoot, p, content); } catch {} });
     return { ok: true, mtime: fs.statSync(p).mtimeMs, encoding, bom };
   } catch (err) {
     return { ok: false, error: saveError(err) };
   }
 });
+
+ipcMain.handle('history:list', (_e, p) => listVersions(histRoot, p));
+ipcMain.handle('history:read', (_e, p, file) => readVersion(histRoot, p, file));
+ipcMain.handle('history:size', () => historySize(histRoot));
+ipcMain.handle('history:clear', () => clearHistory(histRoot));
 
 ipcMain.handle('file:open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });

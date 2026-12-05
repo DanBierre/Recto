@@ -56,6 +56,7 @@
       "preload.js",
       "encoding.js",
       "zip.js",
+      "history.js",
       "winmenu.js",
       "index.html",
       "dist/**",
@@ -126,5 +127,8 @@
   },
   "overrides": {
     "minimatch@>=7.0.0 <11.0.1": "^11.0.1"
+  },
+  "dependencies": {
+    "@codemirror/merge": "^6.13.0"
   }
 }

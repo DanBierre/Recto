@@ -117,3 +117,45 @@ export function detectIndent(text, fallback = { tabs: false, size: 2 }) {
   if (tabs > spaces) return { tabs: true, size: fallback.size === 2 ? 4 : fallback.size };
   return { tabs: false, size: twos > 0 && twos >= spaces * 0.05 ? 2 : 4 };
 }
+
+// Toggle Markdown bold ('**') or italic ('*') around doc[from..to]. Returns one replacement and the new selection.
+export function markToggle(doc, from, to, mark) {
+  const L = mark.length;
+  const has = n => (L === 2 ? n >= 2 : n === 1 || n === 3);
+  const run = (i, step) => { let n = 0; while (doc[i + n * step] === '*') n++; return n; };
+  const sel = doc.slice(from, to);
+  if (has(Math.min(run(from - 1, -1), run(to, 1))))
+    return { from: from - L, to: to + L, insert: sel, anchor: from - L, head: to - L };
+  const lead = sel.match(/^\**/)[0].length, trail = sel.match(/\**$/)[0].length;
+  if (sel.length > 2 * L && has(Math.min(lead, trail))) {
+    const insert = sel.slice(L, -L);
+    return { from, to, insert, anchor: from, head: from + insert.length };
+  }
+  return { from, to, insert: mark + sel + mark, anchor: from + L, head: to + L };
+}
+
+// 'My note.md' + a date → 'My note-20261206-140309.png'
+export function imageName(noteName, date) {
+  const p = n => String(n).padStart(2, '0');
+  const stamp = `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`;
+  return `${noteName.replace(/\.[^.]*$/, '')}-${stamp}.png`;
+}
+
+// 3174 → '3.1 KB'
+export function sizeLabel(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// A saved copy's time: 'Today 14:32', 'Yesterday 09:05', '3 Dec 14:32', '3 Dec 2025 14:32'.
+export function whenLabel(time, now = new Date()) {
+  const t = new Date(time), p = n => String(n).padStart(2, '0');
+  const clock = `${p(t.getHours())}:${p(t.getMinutes())}`;
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(t)) / 864e5);
+  if (days === 0) return `Today ${clock}`;
+  if (days === 1) return `Yesterday ${clock}`;
+  const month = t.toLocaleString('en-GB', { month: 'short' });
+  return `${t.getDate()} ${month}${t.getFullYear() === now.getFullYear() ? '' : ' ' + t.getFullYear()} ${clock}`;
+}

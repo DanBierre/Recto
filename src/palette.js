@@ -124,4 +124,6 @@ input.addEventListener('keydown', e => {
   else if (e.key === 'Escape') { closePalette(); e.preventDefault(); }
   e.stopPropagation();
 });
+// A click on the list's padding keeps the palette open (the items already do this).
+list.addEventListener('mousedown', e => { if (e.target === list) e.preventDefault(); });
 input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) closePalette(); }, 0));

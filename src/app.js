@@ -1,5 +1,6 @@
 import { Text } from '@codemirror/state';
-import { undo } from '@codemirror/commands';
+import { undo, isolateHistory } from '@codemirror/commands';
+import { MergeView } from '@codemirror/merge';
 import { openSearchPanel } from '@codemirror/search';
 import { marked } from 'marked';
 import {
@@ -10,12 +11,13 @@ import { lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
 import { foldGutter } from '@codemirror/language';
 import { LANGUAGES, languageLabel, languageExtension } from './languages.js';
 import { openPalette, closePalette, paletteOpen } from './palette.js';
-import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol } from './util.js';
+import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel } from './util.js';
 import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv } from './export.js';
 
 const api = window.recto;
 const $ = s => document.querySelector(s);
 const tabsEl = $('#tabs');
+const tabListBtn = $('#tablist');
 const statusEl = $('#status');
 const sidebarEl = $('#sidebar');
 const previewEl = $('#preview');
@@ -26,6 +28,7 @@ let settings = {
   theme: 'system', fontSize: 14, wrap: false, lineNums: true, sidebar: false, preview: false,
   folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'warm',
   layout: 'classic', prevLayout: 'classic', font: 'serif', proseLineNums: false, startBlank: false,
+  history: true, quickNote: true,
 };
 let systemDark = false;
 let docs = [];
@@ -210,7 +213,8 @@ function renderTabs() {
     tab.append(close);
     tab.addEventListener('mousedown', e => {
       if (e.button === 1) { e.preventDefault(); if (!d.pinned) closeDoc(d); }
-      else if (e.button === 0) activate(d);
+      // Not on the ×: activate() rebuilds the tabs, which would drop the × before its click lands.
+      else if (e.button === 0 && !e.target.closest('.close')) activate(d);
     });
     tab.addEventListener('contextmenu', e => { e.preventDefault(); tabMenu(d, e.clientX, e.clientY); });
     tab.addEventListener('dragstart', e => { e.dataTransfer.setData('recto/tab', String(d.id)); e.dataTransfer.effectAllowed = 'move'; });
@@ -229,7 +233,22 @@ function renderTabs() {
     tabsEl.append(tab);
   }
   tabsEl.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  updateTabList();
 }
+
+// The ⌄ button lists every tab, shown only once the strip overflows.
+function updateTabList() { tabListBtn.hidden = tabsEl.scrollWidth <= tabsEl.clientWidth; }
+new ResizeObserver(updateTabList).observe(tabsEl);
+tabListBtn.addEventListener('click', () => {
+  if (menuEl.dataset.owner === 'tablist' && !menuEl.hidden) return closeMenu();
+  const r = tabListBtn.getBoundingClientRect();
+  // activate() re-renders the strip, which scrolls the active tab into view.
+  showMenu(r.left, r.bottom + 4, docs.map(d => ({
+    label: (d === active ? '✓ ' : '') + docName(d) + (isDirty(d) ? ' •' : ''),
+    run: () => activate(d),
+  })));
+  menuEl.dataset.owner = 'tablist';
+});
 
 // Pinned tabs sit at the left. The sort is stable, so the order inside each group stays as it was.
 function keepPinnedFirst() {
@@ -454,6 +473,13 @@ api.onFileChanged(p => {
   if (d) reloadFromDisk(d);
 });
 api.onOpenFiles(paths => paths.forEach(p => openPath(p)));
+// Ctrl+Alt+N from anywhere: clear whatever is in the way and start a fresh note.
+api.onQuickNote(() => {
+  document.querySelectorAll('dialog[open]:not(#setup)').forEach(d => d.close()); // closing setup would mark first run done
+  closePalette();
+  closeMenu();
+  newFile();
+});
 
 // Drag files or a folder onto the window.
 window.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
@@ -798,6 +824,11 @@ const COMMANDS = [
   ['Find and replace', 'Ctrl+H', () => active && openSearchPanel(view)],
   ['Toggle sidebar', 'Ctrl+B', () => setSetting('sidebar', !settings.sidebar)],
   ['Toggle Markdown preview', 'Ctrl+Shift+M', () => setSetting('preview', !settings.preview)],
+  ['Compare with saved file', '', () => compareSaved()],
+  ['Compare with another tab…', '', compareTab],
+  ['File history…', '', () => openHistory()],
+  ['Bold', 'Ctrl+B', () => mdCommand('**', 'Bold')],
+  ['Italic', 'Ctrl+I', () => mdCommand('*', 'Italic')],
   ['Print…', '', () => printDoc()],
   ['Export…', 'Ctrl+Shift+E', openExport],
   ['Export as PDF', '', () => exportAs('pdf')],
@@ -862,6 +893,7 @@ const COMMANDS = [
   ['Insert date', '', () => insert(new Date().toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' }))],
   ['Insert date and time', '', () => insert(new Date().toLocaleString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))],
   ['Tools: Insert UUID', '', () => insert(crypto.randomUUID())],
+  ['Settings…', 'Ctrl+,', openPrefs],
   ['Keyboard shortcuts', 'F1', showShortcuts],
 ];
 
@@ -918,7 +950,7 @@ function lines(fn) {
 
 function json(indent) {
   wholeOrSelection(s => JSON.stringify(JSON.parse(s), null, indent));
-  if (indent && active.lang === 'text') setLanguage('json');
+  if (indent && active?.lang === 'text') setLanguage('json');
 }
 
 function insert(s) {
@@ -1054,7 +1086,8 @@ const viewerEl = $('#viewer');
 const fileUrl = p => 'file:///' + p.replace(/\\/g, '/').split('/').map((s, i) => (i ? encodeURIComponent(s) : s)).join('/');
 const isCsv = d => !!d && /\.(csv|tsv)$/i.test(d.path || d.title || '');
 const sepFor = d => (/\.tsv$/i.test(d.path || d.title || '') ? '\t' : ',');
-const showsViewer = d => !!d && (!!d.view || (isCsv(d) && d.table !== false));
+const showsViewer = d => !!d && (!!d.compare || !!d.view || (isCsv(d) && d.table !== false));
+let merge = null; // the compare view on screen, if any
 
 function renderViewer() {
   const d = active;
@@ -1062,9 +1095,12 @@ function renderViewer() {
   viewerEl.hidden = !on;
   $('#editor').hidden = !d || on;
   $('#editor').classList.toggle('prose', !!d && PROSE.has(d.lang));
+  merge?.destroy();
+  merge = null;
   viewerEl.textContent = '';
-  viewerEl.className = on ? 'viewer-' + (d.view || 'table') : '';
+  viewerEl.className = on ? 'viewer-' + (d.compare ? 'compare' : d.view || 'table') : '';
   if (!on) return;
+  if (d.compare) return renderCompare(d);
   if (d.view === 'image') {
     const img = new Image();
     img.src = fileUrl(d.path) + '?v=' + d.mtime;
@@ -1078,6 +1114,99 @@ function renderViewer() {
   } else {
     viewerEl.append(csvTable(textOf(d).toString(), sepFor(d)));
   }
+}
+
+// ---------- compare ----------
+// d.compare = { label, text, restorable }: the other text on the left, this tab on the right.
+function renderCompare(d) {
+  const bar = document.createElement('div');
+  bar.className = 'compare-bar';
+  const label = document.createElement('span');
+  label.textContent = d.compare.label;
+  bar.append(label);
+  const button = (text, run) => {
+    const b = document.createElement('button');
+    b.textContent = text;
+    b.addEventListener('click', run);
+    bar.append(b);
+  };
+  if (d.compare.restorable) button('Restore this version', restoreCompare);
+  button('Close', closeCompare);
+  const body = document.createElement('div');
+  body.className = 'compare-body';
+  viewerEl.append(bar, body);
+  const ext = referenceExtensions({ lang: d.lang, wrap: d.wrap || settings.layout === 'page' });
+  merge = new MergeView({
+    a: { doc: d.compare.text, extensions: ext },
+    b: { doc: textOf(d).toString(), extensions: ext },
+    parent: body,
+    collapseUnchanged: { margin: 3, minSize: 6 },
+  });
+}
+
+function compareWith(d, compare) {
+  if (!d || d.view) return;
+  d.compare = compare;
+  if (d === active) { renderViewer(); renderSplit(); }
+}
+
+function closeCompare() {
+  if (!active?.compare) return;
+  active.compare = null;
+  renderViewer();
+  renderSplit();
+  view.focus();
+}
+
+// Puts the other text into this tab as one undo step. Never saves.
+function restoreCompare() {
+  if (!active?.compare?.restorable) return;
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: active.compare.text },
+    annotations: isolateHistory.of('full'),
+  });
+  closeCompare();
+}
+
+async function compareSaved(d = active) {
+  if (!d || d.view) return;
+  if (!d.path) return flash('Save the file first to compare it');
+  const r = await api.readFile(d.path);
+  const text = r.content ?? r.extracted;
+  if (text == null) return flash(`Couldn't read ${docName(d)} from disk`);
+  compareWith(d, { label: 'Saved file ↔ This tab', text, restorable: true });
+}
+
+function compareTab() {
+  if (!active || active.view) return;
+  const d = active, others = docs.filter(o => o !== d && !o.view);
+  if (!others.length) return flash('Open another tab to compare with');
+  openPalette({
+    placeholder: 'Compare with tab',
+    source: q => rank(others.map(o => ({
+      label: docName(o), detail: o.path ? dirname(o.path) : '',
+      run: () => compareWith(d, { label: `${docName(o)} ↔ ${docName(d)}`, text: textOf(o).toString(), restorable: false }),
+    })), q),
+  });
+}
+
+async function openHistory(d = active) {
+  if (!d || d.view) return;
+  if (!d.path) return flash('Save the file first to see its history');
+  const list = await api.historyList(d.path);
+  if (!list.length) return flash('No earlier versions yet');
+  openPalette({
+    placeholder: `History of ${docName(d)}`,
+    source: q => rank(list.map(v => ({
+      label: `${whenLabel(v.time)} · ${sizeLabel(v.bytes)}`,
+      run: async () => {
+        try {
+          const text = await api.historyRead(d.path, v.file);
+          compareWith(d, { label: `${whenLabel(v.time)} ↔ This tab`, text, restorable: true });
+        } catch { flash("Couldn't read that version"); }
+      },
+    })), q),
+  });
 }
 
 // ponytail: shows the first 2000 rows; a virtual list if people open huge spreadsheets.
@@ -1100,8 +1229,15 @@ function csvTable(text, sep) {
   return table;
 }
 
+// Ctrl+F, Ctrl+H and the Find button. A CSV table flips back to text first, so there is something to search.
+function findInTab() {
+  if (active.compare || active.view) return; // no text on screen to search
+  if (showsViewer(active)) toggleTable();
+  openSearchPanel(view);
+}
+
 function toggleTable() {
-  if (!isCsv(active)) return;
+  if (!isCsv(active) || active.compare) return; // compare covers the table; flipping it now would stick
   active.table = !showsViewer(active);
   renderViewer();
   renderTools();
@@ -1225,12 +1361,136 @@ function pickTheme(tone, theme) {
   themesEl.close();
 }
 
-themesEl.addEventListener('click', e => { if (e.target === themesEl) themesEl.close(); });
+themesEl.addEventListener('click', e => {
+  const r = themesEl.getBoundingClientRect();
+  if (e.target === themesEl && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) themesEl.close();
+});
 themesEl.querySelector('.follow').addEventListener('click', () => {
   setSetting('theme', settings.theme === 'system' ? (isDark() ? 'dark' : 'light') : 'system');
   openThemes();
 });
 themesEl.addEventListener('close', () => { if (active) view.focus(); });
+
+// ---------- settings panel ----------
+const prefsEl = $('#prefs');
+// One list of on/off settings; each row is a button that flips its key.
+const PREFS = [
+  ['Writing', [
+    ['wrap', 'Wrap code by default'], ['lineNums', 'Line numbers in code'], ['proseLineNums', 'Line numbers in notes'],
+    ['spellcheck', 'Spellcheck in notes'], ['showWhitespace', 'Show spaces and tabs'], ['startBlank', 'Start with a blank page'],
+  ]],
+  ['Saving', [
+    ['trimOnSave', 'Trim spaces at line ends on save'], ['saveOnBlur', 'Save when Recto loses focus'], ['history', 'Keep earlier versions'],
+  ]],
+  ['Shortcuts', [['quickNote', "Ctrl+Alt+N opens a new note from any app while Recto's open"]]],
+];
+let clearArmed = false;
+let quickNoteOk = true;
+
+async function togglePref(key) {
+  clearArmed = false;
+  // "By default" reaches the code tabs already open too, so the switch does what it says straight away.
+  if (key === 'wrap') {
+    for (const d of docs) if (!PROSE.has(d.lang)) d.wrap = !settings.wrap;
+    scheduleSession();
+  }
+  setSetting(key, !settings[key]);
+  if (key === 'quickNote') quickNoteOk = await api.setQuickNote(settings.quickNote);
+  renderPrefs();
+}
+
+async function clearHistory() {
+  if (!clearArmed) { clearArmed = true; return renderPrefs(); }
+  clearArmed = false;
+  await api.historyClear();
+  flash('Earlier versions cleared');
+  renderPrefs();
+}
+
+function prefButton(label, id, onClick) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.dataset.id = id;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+async function renderPrefs() {
+  const size = await api.historySize();
+  const box = prefsEl.querySelector('.groups');
+  const focused = document.activeElement?.dataset?.id;
+  box.textContent = '';
+  const section = title => {
+    const s = document.createElement('section');
+    const h = document.createElement('h3');
+    h.textContent = title;
+    s.append(h);
+    box.append(s);
+    return s;
+  };
+  for (const [title, rows] of PREFS) {
+    const s = section(title);
+    for (const [key, label] of rows) {
+      const b = prefButton(label, key, () => togglePref(key));
+      b.className = 'toggle';
+      b.dataset.key = key;
+      b.setAttribute('aria-pressed', !!settings[key]);
+      s.append(b);
+      if (key === 'quickNote' && settings.quickNote && !quickNoteOk) {
+        const warn = document.createElement('p');
+        warn.className = 'warn';
+        warn.textContent = 'Another app is using Ctrl+Alt+N';
+        s.append(warn);
+      }
+    }
+    if (title !== 'Saving') continue;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const used = document.createElement('span');
+    used.className = 'used';
+    used.textContent = `Earlier versions use ${sizeLabel(size)}`;
+    const clear = prefButton(clearArmed ? `Click again to clear ${sizeLabel(size)}` : 'Clear earlier versions', 'clear', clearHistory);
+    clear.className = 'clear';
+    clear.disabled = !size;
+    row.append(used, clear);
+    s.append(row);
+  }
+  const look = section('Look');
+  const picks = document.createElement('div');
+  picks.className = 'row';
+  const away = fn => () => { prefsEl.close(); fn(); };
+  picks.append(
+    prefButton('Theme…', 'theme', away(openThemes)),
+    prefButton('Reading font…', 'font', away(() => pickFont('font'))),
+    prefButton('Code font…', 'codeFont', away(() => pickFont('codeFont'))),
+  );
+  const layouts = document.createElement('div');
+  layouts.className = 'row segment';
+  layouts.setAttribute('role', 'group');
+  layouts.setAttribute('aria-label', 'Layout');
+  for (const l of ['page', 'classic', 'focus']) {
+    const b = prefButton(l, 'layout-' + l, () => { clearArmed = false; setLayout(l); renderPrefs(); });
+    b.setAttribute('aria-pressed', settings.layout === l);
+    layouts.append(b);
+  }
+  look.append(picks, layouts);
+  box.querySelector(`[data-id="${focused}"]`)?.focus();
+}
+
+async function openPrefs() {
+  clearArmed = false;
+  quickNoteOk = !settings.quickNote || await api.quickNoteStatus();
+  await renderPrefs();
+  if (!prefsEl.open) prefsEl.showModal();
+  prefsEl.querySelector('button')?.focus();
+}
+
+prefsEl.addEventListener('click', e => {
+  const r = prefsEl.getBoundingClientRect();
+  if (e.target === prefsEl && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) prefsEl.close();
+});
+// Theme and fonts open their own picker as the panel closes; leave the focus with them.
+prefsEl.addEventListener('close', () => { if (active && !themesEl.open && !paletteOpen()) view.focus(); });
 
 api.onSystemTheme(dark => { systemDark = dark; applySettings(); });
 
@@ -1438,8 +1698,8 @@ function closeMenu() {
   delete menuEl.dataset.owner;
 }
 
-// The Export button toggles its own menu, so a click on it doesn't count as clicking away.
-window.addEventListener('mousedown', e => { if (!menuEl.contains(e.target) && !e.target.closest?.('#tools .export')) closeMenu(); }, true);
+// The Export and tab-list buttons toggle their own menus, so a click on it doesn't count as clicking away.
+window.addEventListener('mousedown', e => { if (!menuEl.contains(e.target) && !e.target.closest?.('#tools .export, #tablist')) closeMenu(); }, true);
 
 // ---------- tool buttons: a few labelled shortcuts that fit the open file ----------
 const toolsEl = $('#tools');
@@ -1470,7 +1730,7 @@ function renderTools() {
   const csv = isCsv(d);
   // [icon, label, shortcut, run, on]
   const tools = !d || d.view ? [] : [
-    ['find', 'Find', 'Ctrl+F', () => { if (showsViewer(active)) toggleTable(); openSearchPanel(view); }],
+    ['find', 'Find', 'Ctrl+F', findInTab],
     md && ['preview', 'Preview', 'Ctrl+Shift+M', () => setSetting('preview', !settings.preview), settings.preview],
     csv && ['table', 'Table', '', toggleTable, showsViewer(d)],
     csv && ['json', 'To JSON', '', () => convert(csvToJson, 'json')],
@@ -1542,6 +1802,8 @@ function tabMenu(d, x, y) {
     '-',
     d.path && { label: 'Copy path', run: () => copyPath(d.path) },
     d.path && { label: 'Show in File Explorer', run: () => api.reveal(d.path) },
+    d.path && !d.view && { label: 'Compare with saved file', run: () => { activate(d); compareSaved(d); } },
+    d.path && !d.view && { label: 'File history…', run: () => { activate(d); openHistory(d); } },
     d.path && '-',
     { label: 'Reopen closed tab', key: 'Ctrl+Shift+T', run: reopenClosed },
   ]);
@@ -1670,11 +1932,47 @@ function showShortcuts() {
     ['Ctrl+F / H', 'Find, replace'], ['Ctrl+Shift+F', 'Find in files'], ['Ctrl+D', 'Select next match'], ['Ctrl+Shift+L', 'Cursor on each line'],
     ['Alt+drag', 'Column select'], ['Ctrl+Shift+D', 'Duplicate line'], ['Ctrl+Shift+K', 'Delete line'],
     ['Ctrl+Shift+↑ ↓', 'Move line'], ['Ctrl+/', 'Toggle comment'], ['Ctrl+J', 'Join lines'], ['Ctrl+L', 'Select line'],
-    ['Ctrl+G / R', 'Go to line, symbol'], ['Ctrl+B', 'Sidebar'], ['Ctrl+Shift+M', 'Markdown preview'],
-    ['Ctrl+K Z / F11', 'Focus mode'], ['Alt+Z', 'Word wrap'], ['Ctrl+= / - / 0', 'Zoom'], ['Ctrl+Shift+E', 'Export or print'],
+    ['Ctrl+G / R', 'Go to line, symbol'], ['Ctrl+B / Ctrl+K B', 'Sidebar'], ['Ctrl+B / I', 'Bold, italic (Markdown)'], ['Ctrl+Shift+M', 'Markdown preview'],
+    ['Ctrl+K Z / F11', 'Focus mode'], ['Ctrl+,', 'Settings'], ['Alt+Z', 'Word wrap'], ['Ctrl+= / - / 0', 'Zoom'], ['Ctrl+Shift+E', 'Export or print'],
   ];
   openPalette({ placeholder: 'Keyboard shortcuts', source: q => rank(list.map(([k, label]) => ({ label, key: k, run: () => view.focus() })), q) });
 }
+
+// Markdown bold/italic: only while typing in a Markdown tab, so Ctrl+B stays "sidebar" everywhere else.
+const isMdEditing = () => active?.lang === 'markdown' && !showsViewer(active) && view.hasFocus;
+function mdMark(mark) {
+  const { from, to } = view.state.selection.main;
+  const r = markToggle(view.state.doc.toString(), from, to, mark);
+  view.dispatch({ changes: { from: r.from, to: r.to, insert: r.insert }, selection: { anchor: r.anchor, head: r.head }, userEvent: 'input' });
+}
+function mdCommand(mark, name) {
+  if (active?.lang !== 'markdown' || showsViewer(active)) return flash(`${name} works in Markdown notes`);
+  view.focus();
+  mdMark(mark);
+}
+async function pasteImage(file) {
+  const d = active;
+  if (!d.path) return flash('Save the note first, then paste images');
+  const r = await api.saveImage(d.path, new Uint8Array(await file.arrayBuffer()), imageName(basename(d.path), new Date()));
+  if (!r.ok) return flash(r.error);
+  if (d !== active) return flash('Image saved in the images folder');
+  const insert = `![](${r.rel})`, at = view.state.selection.main;
+  view.dispatch({ changes: { from: at.from, to: at.to, insert }, selection: { anchor: at.from + insert.length }, userEvent: 'input.paste' });
+}
+$('#editor').addEventListener('paste', e => {
+  if (!isMdEditing()) return;
+  const text = e.clipboardData?.getData('text/plain') || '';
+  // Word, Excel and web pages put text and a picture on the clipboard together: that stays a text paste.
+  const image = !text && [...(e.clipboardData?.items || [])].find(i => i.kind === 'file' && i.type.startsWith('image/'));
+  if (image) { e.preventDefault(); e.stopPropagation(); pasteImage(image.getAsFile()); return; }
+  const { from, to } = view.state.selection.main;
+  const url = text.trim();
+  if (from === to || !/^https?:\/\/\S+$/.test(url)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const insert = `[${view.state.sliceDoc(from, to)}](${url})`;
+  view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.paste' });
+}, true);
 
 let chord = 0;
 const chordKeys = {
@@ -1690,6 +1988,8 @@ window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey || e.metaKey;
   if (chord) {
+    if (['control', 'shift', 'alt', 'meta'].includes(k)) return; // Ctrl pressed again for Ctrl+K Ctrl+U
+    clearTimeout(chord);
     chord = 0;
     $('#chord').hidden = true;
     if (chordKeys[k]) { e.preventDefault(); e.stopPropagation(); chordKeys[k](); }
@@ -1702,10 +2002,12 @@ window.addEventListener('keydown', e => {
     } else {
       run = {
         n: newFile, o: openDialog, s: () => save(), w: () => active && closeDoc(active), p: () => openGoTo(),
-        g: () => openGoTo(':'), r: () => openGoTo('@'), b: () => setSetting('sidebar', !settings.sidebar),
-        tab: () => cycle(1), pagedown: () => cycle(1), pageup: () => cycle(-1), j: () => active && joinLines(),
+        g: () => openGoTo(':'), r: () => openGoTo('@'),
+        b: isMdEditing() ? () => mdMark('**') : () => setSetting('sidebar', !settings.sidebar), i: isMdEditing() && (() => mdMark('*')),
+        f: active && findInTab, h: active && findInTab,
+        ',': openPrefs, tab: () => cycle(1), pagedown: () => cycle(1), pageup: () => cycle(-1), j: () => active && joinLines(),
         '=': () => zoom(1), '+': () => zoom(1), '-': () => zoom(-1), 0: () => zoom(0),
-        k: () => { chord = 1; $('#chord').hidden = false; setTimeout(() => { chord = 0; $('#chord').hidden = true; }, 1500); },
+        k: () => { $('#chord').hidden = false; chord = setTimeout(() => { chord = 0; $('#chord').hidden = true; }, 1500); },
       }[k];
       if (!run && !active && (k === 'f' || k === 'h')) run = () => flash('Open a file first, then search in it');
       if (!run && /^[1-9]$/.test(k)) run = () => { const d = k === '9' ? docs.at(-1) : docs[Number(k) - 1]; if (d) activate(d); };
@@ -1714,6 +2016,7 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'F1') run = showShortcuts;
   else if (e.key === 'F9') run = () => lines(ls => [...ls].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
   else if (e.key === 'F11') run = toggleZen;
+  else if (e.key === 'Escape' && active?.compare) run = closeCompare;
   else if (e.key === 'Escape' && zen && !document.querySelector('.cm-panel')) run = toggleZen;
   if (run) { e.preventDefault(); e.stopPropagation(); run(); }
 }, true);
@@ -1762,5 +2065,6 @@ window.__recto = {
   docs: () => docs, active: () => active, view, openPath, newFile, save, closeDoc, sessionData, isDirty, setSetting,
   undo: () => undo(view), settings: () => settings, pickEncoding, openFindInFiles, tabMenu,
   exportAs, printDoc, openExport, convert, csvToJson, jsonToCsv, openThemes, pickTheme, setLayout, toggleZen, toggleTable,
-  toggleLineNums, restoreSession, openSetup, checkForUpdates, setSplit, side,
+  toggleLineNums, restoreSession, openSetup, checkForUpdates, setSplit, side, setLanguage,
+  compareWith, closeCompare, restoreCompare, compareSaved, compareTab, openHistory, openPrefs, activate,
 };

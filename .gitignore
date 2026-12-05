@@ -8,4 +8,5 @@ QUEUE.md
 # dev only: kept on the PC, never public
 tests/
 docs/AUDIT.md
+docs/superpowers/
 scripts/screenshots.mjs

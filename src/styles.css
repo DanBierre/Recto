@@ -224,6 +224,20 @@ kbd { font: 11px var(--font-mono); color: var(--text-3); }
   scrollbar-width: none;
 }
 #tabs::-webkit-scrollbar { display: none; }
+#tablist {
+  flex: none;
+  align-self: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--text-3);
+  -webkit-app-region: no-drag;
+  transition: color .15s, border-color .15s;
+}
+#tablist:hover { color: var(--text); border-color: var(--text-4); }
+#tablist svg { width: 12px; height: 12px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .tab {
   position: relative;
   display: flex;
@@ -417,6 +431,8 @@ body.with-preview #preview { border-left: 1px solid var(--line); }
   position: fixed;
   z-index: 30;
   min-width: 200px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   padding: 4px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
@@ -627,6 +643,28 @@ body.layout-page .cm-activeLine { background: transparent; }
   box-shadow: var(--shadow);
 }
 #viewer.viewer-pdf { overflow: hidden; }
+#viewer.viewer-compare { display: flex; flex-direction: column; overflow: hidden; }
+.compare-bar {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  padding: 8px 16px; border-bottom: 1px solid var(--line);
+  font: 13px var(--font-ui); color: var(--text-2);
+}
+.compare-bar span { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compare-bar button {
+  height: 24px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 6px;
+  color: var(--text-3); font: 600 10px/1 var(--font-ui); letter-spacing: .1em; text-transform: uppercase;
+  transition: color .15s, border-color .15s;
+}
+.compare-bar button:hover { color: var(--text); border-color: var(--text-4); }
+.compare-body { flex: 1; overflow: auto; }
+.compare-body .cm-mergeView { min-height: 100%; }
+.compare-body .cm-editor { background: transparent; }
+.compare-body .cm-merge-a .cm-changedLine, .compare-body .cm-deletedChunk { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.compare-body .cm-merge-b .cm-changedLine { background: color-mix(in srgb, var(--pine) 10%, transparent); }
+.compare-body .cm-merge-a .cm-changedText, .compare-body .cm-deletedChunk .cm-deletedText { background: color-mix(in srgb, var(--danger) 24%, transparent); }
+.compare-body .cm-merge-b .cm-changedText { background: color-mix(in srgb, var(--pine) 24%, transparent); }
+.compare-body .cm-merge-spacer { background: var(--active-line); }
+.compare-body .cm-collapsedLines { background: var(--surface-2); color: var(--text-3); font: 12px var(--font-ui); }
 #viewer.viewer-pdf iframe { width: 100%; height: 100%; border: 0; display: block; }
 #viewer.viewer-table table { border-collapse: collapse; font: 13px var(--font-ui); color: var(--text); margin: 0; }
 #viewer.viewer-table th, #viewer.viewer-table td {
@@ -701,6 +739,51 @@ body.layout-page .cm-activeLine { background: transparent; }
 #themes .follow[aria-pressed='true'] { border-color: var(--ink); color: var(--text); }
 #themes .follow[aria-pressed='true']::before { content: '✓ '; color: var(--ink); }
 #themes .hint { color: var(--text-4); font-size: 12px; }
+
+/* ---------- settings panel ---------- */
+#prefs {
+  padding: 22px 24px 20px;
+  width: min(520px, 92vw);
+  max-height: 86vh;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  font: 13px var(--font-ui);
+}
+#prefs::backdrop { background: rgb(0 0 0 / 0.25); }
+#prefs h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+#prefs section { padding: 12px 0 4px; border-top: 1px solid var(--line); }
+#prefs section:first-child { border-top: 0; }
+#prefs h3 { margin: 0 0 6px; font: 600 10px/1 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; color: var(--text-4); }
+/* On/off rows: the label on the left, a box on the right that fills with a tick. */
+#prefs .toggle {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 6px 8px; margin: 0 -8px; width: calc(100% + 16px);
+  border-radius: 6px; color: var(--text-2); font: inherit; text-align: left;
+}
+#prefs .toggle:hover { background: var(--surface-2); color: var(--text); }
+#prefs .toggle::after {
+  content: ''; flex: none; width: 14px; height: 14px; margin-left: 16px;
+  border: 1px solid var(--line-strong); border-radius: 4px;
+  font-size: 11px; line-height: 14px; text-align: center; color: var(--ink);
+}
+#prefs .toggle[aria-pressed='true'] { color: var(--text); }
+#prefs .toggle[aria-pressed='true']::after { content: '✓'; border-color: var(--ink); }
+#prefs .row { display: flex; align-items: center; gap: 8px; margin: 8px 0 6px; flex-wrap: wrap; }
+#prefs .used { flex: 1; color: var(--text-3); }
+#prefs .warn { margin: 2px 0 6px; color: var(--danger); font-size: 12px; }
+#prefs .row button {
+  height: 24px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 6px;
+  color: var(--text-3); font: 600 10px/1 var(--font-ui); letter-spacing: .1em; text-transform: uppercase;
+  transition: color .15s, border-color .15s;
+}
+#prefs .row button:hover:not(:disabled) { color: var(--text); border-color: var(--text-4); }
+#prefs .row button:disabled { opacity: .45; cursor: default; }
+#prefs .segment button[aria-pressed='true'] { border-color: var(--ink); color: var(--text); }
+#prefs footer { display: flex; justify-content: flex-end; margin-top: 12px; }
+#prefs .hint { color: var(--text-4); font-size: 12px; }
 
 /* ---------- first-run setup: a note to Recto ---------- */
 #setup {
