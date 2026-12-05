@@ -58,6 +58,7 @@
       "encoding.js",
       "zip.js",
       "history.js",
+      "safe-write.js",
       "winmenu.js",
       "index.html",
       "dist/**",

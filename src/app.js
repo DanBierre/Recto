@@ -11,7 +11,7 @@ import { lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
 import { foldGutter } from '@codemirror/language';
 import { LANGUAGES, languageLabel, languageExtension } from './languages.js';
 import { openPalette, closePalette, paletteOpen } from './palette.js';
-import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel } from './util.js';
+import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension } from './util.js';
 import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv } from './export.js';
 
 const api = window.recto;
@@ -395,8 +395,9 @@ async function save(d = active, { as = false } = {}) {
   if (!p || as) {
     const firstLine = textOf(d).line(1).text.trim().replace(/[\\/:*?"<>|#]/g, '').slice(0, 40);
     const dir = d.near || settings.folder;
-    const suggested = d.path || ((dir ? dir + '\\' : '') + (d.title || (firstLine || 'untitled') + '.txt'));
-    p = await api.saveDialog(suggested);
+    // Always offer a name with an extension and a "Save as type" list, so a plain note saves as a .txt file.
+    const suggested = d.path || ((dir ? dir + '\\' : '') + withExtension(d.title || firstLine || 'untitled', d.lang));
+    p = await api.saveDialog(suggested, saveFilters(suggested, d.lang));
     if (!p) return false;
   }
   if (settings.trimOnSave && d === active) {

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { decode } = require('./encoding');
 
 const MAX_VERSIONS = 30;
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -40,6 +41,17 @@ function addVersion(root, filePath, text, now = new Date()) {
   return true;
 }
 
+// Before a save overwrites a file, keep what's on disk if history doesn't already hold it.
+// That covers a file edited elsewhere, and the first time Recto saves over a file it never saw.
+function keepOriginal(root, filePath, now = new Date()) {
+  try {
+    if (fs.statSync(filePath).size > MAX_BYTES) return false;
+    const { content } = decode(fs.readFileSync(filePath));
+    if (content === undefined) return false;
+    return addVersion(root, filePath, content, new Date(now.getTime() - 1000)); // a second earlier, so it sorts before the new save
+  } catch { return false; }
+}
+
 const listVersions = (root, filePath) => readIndex(folder(root, filePath));
 
 function readVersion(root, filePath, file) {
@@ -61,4 +73,4 @@ function historySize(root) {
 
 const clearHistory = root => fs.rmSync(root, { recursive: true, force: true });
 
-module.exports = { addVersion, listVersions, readVersion, historySize, clearHistory, MAX_VERSIONS, MAX_BYTES };
+module.exports = { addVersion, keepOriginal, listVersions, readVersion, historySize, clearHistory, MAX_VERSIONS, MAX_BYTES };

@@ -88,6 +88,41 @@ export function languageFor(name, text = '') {
   return (m && SHEBANG[m[1].toLowerCase()]) || 'text';
 }
 
+// The extension a new file of this language gets. Names like Makefile have none.
+export function defaultExt(lang) {
+  if (lang === 'text') return 'txt';
+  if (lang === 'markdown') return 'md';
+  const keys = Object.keys(EXT).filter(e => EXT[e] === lang);
+  return keys.includes(lang) ? lang : keys[0] || 'txt'; // java, not cs
+}
+
+// A real extension needs a name in front of it (so .gitignore has none) and no spaces in it.
+const EXT_AT_END = /[^\\/.]\.([A-Za-z0-9]{1,8})$/;
+const KNOWN_EXT = ext => Object.hasOwn(EXT, ext) || ['csv', 'tsv'].includes(ext);
+
+// A name to offer in Save as, for a tab that has no file yet. It always ends in a type we know,
+// so a note whose first line is "Ideas for example.com" lands as a .txt, never a .com program.
+export function withExtension(name, lang) {
+  const m = EXT_AT_END.exec(name);
+  if ((m && KNOWN_EXT(m[1].toLowerCase())) || NAMES[name.toLowerCase()]) return name;
+  return name + '.' + defaultExt(lang);
+}
+
+const TYPE_LABELS = { txt: 'Text document', md: 'Markdown document', js: 'JavaScript', ts: 'TypeScript', py: 'Python', html: 'Web page', css: 'Stylesheet', json: 'JSON', xml: 'XML', yml: 'YAML', yaml: 'YAML', csv: 'CSV' };
+
+// The "Save as type" list for the save dialog. Electron takes the first type that isn't All files as the
+// extension Windows adds to a name typed without one. A file with no extension (Makefile, LICENSE,
+// .gitignore) therefore gets All files alone, so saving never renames it to Makefile.txt.
+export function saveFilters(name, lang) {
+  const all = { name: 'All files', extensions: ['*'] };
+  const m = EXT_AT_END.exec(name || '');
+  const label = ext => TYPE_LABELS[ext] || ext.toUpperCase() + ' file'; // Windows adds the (*.ext) part itself
+  const own = m ? m[1].toLowerCase() : null;
+  const exts = [...(own ? [own] : []), ...['txt', 'md'].filter(e => e !== own)];
+  const types = exts.map(e => ({ name: label(e), extensions: [e] }));
+  return own ? [...types, all] : [all];
+}
+
 // Characters as people count them: code points, no line breaks. Handy for Japanese, which has no spaces to count words by.
 export function countChars(text) {
   let n = 0;

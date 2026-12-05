@@ -3,7 +3,8 @@ const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, 
 const fs = require('fs');
 const path = require('path');
 const { decode, encode } = require('./encoding');
-const { addVersion, listVersions, readVersion, historySize, clearHistory } = require('./history.js');
+const { addVersion, keepOriginal, listVersions, readVersion, historySize, clearHistory } = require('./history.js');
+const { writeAtomic } = require('./safe-write');
 const { zip, docxText } = require('./zip');
 const { menuCommands } = require('./winmenu');
 const { execFile } = require('child_process');
@@ -254,9 +255,11 @@ ipcMain.handle('file:write', (_e, p, content, encoding, bom) => {
     let buf = encode(content, encoding, bom);
     // Text that Windows-1252 can't hold gets saved as UTF-8 rather than lost.
     if (!buf) { encoding = 'utf8'; bom = false; buf = encode(content, encoding, bom); }
-    fs.writeFileSync(p, buf);
+    const keep = readJson(settingsFile, {}).history !== false;
+    if (keep) keepOriginal(histRoot, p); // what's on disk now, before we replace it
+    writeAtomic(p, buf);
     // Keep a copy for local history after the save returns; never fail or slow the save.
-    setImmediate(() => { try { if (readJson(settingsFile, {}).history !== false) addVersion(histRoot, p, content); } catch {} });
+    setImmediate(() => { try { if (keep) addVersion(histRoot, p, content); } catch {} });
     return { ok: true, mtime: fs.statSync(p).mtimeMs, encoding, bom };
   } catch (err) {
     return { ok: false, error: saveError(err) };
