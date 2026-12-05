@@ -156,13 +156,15 @@ function newDoc({ path = null, text = '', lang, saved, eol = '\r\n', encoding = 
 }
 
 function activate(d, { focus = true } = {}) {
-  if (active && active !== d) {
-    active.state = view.state;
-    active.scroll = view.scrollDOM.scrollTop;
+  const was = active;
+  if (was && was !== d) {
+    was.state = view.state;
+    was.scroll = view.scrollDOM.scrollTop;
   }
   active = d;
   if (d) {
-    view.setState(d.state);
+    // Re-activating the open tab keeps what's in the editor; d.state is only a copy from when it last went to the back.
+    if (d !== was) view.setState(d.state);
     // Settings may have changed while this tab was in the background.
     view.dispatch({ effects: docEffects(d) });
     requestAnimationFrame(() => { view.scrollDOM.scrollTop = d.scroll; });
@@ -271,10 +273,22 @@ async function closeEach(list) {
 tabsEl.addEventListener('dblclick', e => { if (e.target === tabsEl) newFile(); });
 tabsEl.addEventListener('wheel', e => { tabsEl.scrollLeft += e.deltaY; }, { passive: true });
 
+// Recto's own "save changes?" box. Answers 0 save, 1 don't save, 2 cancel; Esc counts as cancel.
+const unsavedEl = $('#unsaved');
+function askUnsaved(name) {
+  unsavedEl.querySelector('em').textContent = name;
+  return new Promise(resolve => {
+    unsavedEl.addEventListener('close', () => resolve({ save: 0, no: 1 }[unsavedEl.returnValue] ?? 2), { once: true });
+    unsavedEl.returnValue = '';
+    unsavedEl.showModal();
+    unsavedEl.querySelector('.go').focus();
+  });
+}
+
 async function closeDoc(d, { ask = true } = {}) {
   if (ask && isDirty(d)) {
     activate(d);
-    const r = await api.askUnsaved(docName(d));
+    const r = await askUnsaved(docName(d));
     if (r === 2) return false;
     if (r === 0 && !(await save(d))) return false;
   }

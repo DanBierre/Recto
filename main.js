@@ -340,17 +340,6 @@ ipcMain.handle('folder:search', async (_e, root, query) => {
   return out;
 });
 
-ipcMain.handle('dialog:unsaved', async (_e, name) => {
-  const r = await dialog.showMessageBox(win, {
-    type: 'none',
-    message: `Save changes to ${name}?`,
-    detail: "Your changes are lost if you don't save them.",
-    buttons: ['Save', "Don't save", 'Cancel'],
-    defaultId: 0, cancelId: 2, noLink: true,
-  });
-  return r.response;
-});
-
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
 
 // ---------- updates: check at start (unless switched off), download quietly, install when Recto closes ----------

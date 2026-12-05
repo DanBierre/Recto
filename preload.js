@@ -28,7 +28,6 @@ contextBridge.exposeInMainWorld('recto', {
   listFolder: p => ipcRenderer.invoke('folder:list', p),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   folderFiles: p => ipcRenderer.invoke('folder:files', p),
-  askUnsaved: name => ipcRenderer.invoke('dialog:unsaved', name),
   reveal: p => ipcRenderer.invoke('shell:reveal', p),
   watch: paths => ipcRenderer.invoke('file:watch', paths),
   pathForFile: f => webUtils.getPathForFile(f),
