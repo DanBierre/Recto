@@ -93,7 +93,7 @@ Most of these came from people's gripes about the editors they already use. Rect
 
 - **No AI, no account.** It's a text editor. There's nothing to sign in to and nothing trying to finish your sentences.
 - **No licence pop-ups or update nags.** It's free, and it won't interrupt you to say so.
-- **Sends nothing on its own.** No telemetry, no crash reports, no background update checks. The one exception is "Check for updates", which only runs when you pick it and only asks GitHub for the latest version number. Your words stay on your computer.
+- **Sends nothing but an update check.** No telemetry, no crash reports. When Recto starts it asks GitHub if there's a newer version, and downloads it if there is. It installs when you close Recto. That's the only trip it makes, and you can turn it off in Settings. Your words stay on your computer.
 - **Quiet notes instead of pop-ups.** Saved, exported, reloaded: a small note shows in the corner and fades. Nothing to click away.
 - **No clutter.** No toolbars, no ribbon, no minimap. Focus mode (`F11`) hides the rest too.
 - **Settings live in the command palette.** Type what you want to change. No settings page to dig through.
@@ -142,6 +142,8 @@ npm run dist
 ```
 
 The installer ends up in `release/`. It installs for your user only, so it doesn't need admin rights.
+
+To put out a release, bump `version` in `package.json`, run `npm run dist`, then upload everything in `release/upload/` to a new GitHub release. Recto's updater reads `latest.yml` and the plain installer from there, so all four files need to go up.
 
 ## Built with
 

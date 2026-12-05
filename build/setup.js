@@ -29,3 +29,15 @@ execFileSync(csc, [
   path.join(__dirname, 'setup.cs'),
 ], { stdio: 'inherit' });
 console.log(`custom setup: release/${name}`);
+
+// Stage a release: four files, named the way latest.yml expects (GitHub turns spaces into dashes).
+// Recto-Setup.exe is for new installs; the other three are what the in-app updater reads.
+const up = path.join(release, 'upload');
+fs.rmSync(up, { recursive: true, force: true });
+fs.mkdirSync(up);
+const dashed = `${productName}-Setup-${version}.exe`;
+fs.copyFileSync(path.join(release, name), path.join(up, `${productName}-Setup.exe`));
+fs.copyFileSync(path.join(plain, name), path.join(up, dashed));
+fs.copyFileSync(path.join(release, `${name}.blockmap`), path.join(up, `${dashed}.blockmap`));
+fs.copyFileSync(path.join(release, 'latest.yml'), path.join(up, 'latest.yml'));
+console.log('ready to upload: release/upload/');

@@ -1,5 +1,5 @@
 // Recto main process: window, files, settings and session on disk.
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, screen, net, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, screen, nativeImage, globalShortcut } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { decode, encode } = require('./encoding');
@@ -121,6 +121,7 @@ app.whenReady().then(() => {
   if (lang) session.defaultSession.setSpellCheckerLanguages([lang]);
   createWindow();
   if (readJson(settingsFile, {}).quickNote !== false) setQuickNote(true);
+  startupUpdateCheck();
 });
 app.on('window-all-closed', () => app.quit());
 
@@ -352,24 +353,31 @@ ipcMain.handle('dialog:unsaved', async (_e, name) => {
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
 
-// ---------- updates: only when you ask, never in the background ----------
-const newer = (a, b) => {
-  const x = a.split('.').map(Number), y = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-};
+// ---------- updates: check at start (unless switched off), download quietly, install when Recto closes ----------
+let updater = null;
+function getUpdater() {
+  if (updater) return updater;
+  updater = require('electron-updater').autoUpdater; // loaded on first use so a normal start doesn't pay for it
+  updater.logger = null;
+  updater.on('update-downloaded', info => win?.webContents.send('update:ready', info.version));
+  return updater;
+}
 ipcMain.handle('update:check', async () => {
+  if (!app.isPackaged) return { error: 'Updates only work in the installed app.' };
   try {
-    const res = await net.fetch('https://api.github.com/repos/DanBierre/Recto/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
-    if (!res.ok) return { error: `GitHub said ${res.status}` };
-    const latest = String((await res.json()).tag_name || '').replace(/^v/, '');
-    if (!/^\d+\.\d+\.\d+/.test(latest)) return { error: "Couldn't read the latest version" };
-    return { current: app.getVersion(), latest, newer: newer(latest, app.getVersion()) };
-  } catch {
-    return { error: "Couldn't reach GitHub. Are you online?" };
+    const r = await getUpdater().checkForUpdates(); // a newer version starts downloading by itself
+    if (!r) return { error: "Couldn't check for updates." };
+    r.downloadPromise?.catch(() => win?.webContents.send('update:failed')); // a manual check owes you an answer
+    return { current: app.getVersion(), latest: r.updateInfo.version, newer: r.isUpdateAvailable };
+  } catch (err) {
+    const offline = /net::|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN/.test(`${err?.code} ${err?.message}`);
+    return { error: offline ? "Couldn't reach GitHub. Are you online?" : "Couldn't check for updates." };
   }
 });
-ipcMain.handle('update:open', () => shell.openExternal('https://github.com/DanBierre/Recto/releases/latest'));
+function startupUpdateCheck() {
+  if (!app.isPackaged || readJson(settingsFile, {}).autoUpdate === false) return;
+  setTimeout(() => getUpdater().checkForUpdates().then(r => r?.downloadPromise).catch(() => {}), 10000); // offline or any error: say nothing
+}
 
 // ---------- watch open files for outside changes ----------
 const watched = new Map();

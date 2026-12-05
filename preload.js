@@ -27,7 +27,6 @@ contextBridge.exposeInMainWorld('recto', {
   folderDialog: () => ipcRenderer.invoke('folder:open-dialog'),
   listFolder: p => ipcRenderer.invoke('folder:list', p),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
-  openUpdate: () => ipcRenderer.invoke('update:open'),
   folderFiles: p => ipcRenderer.invoke('folder:files', p),
   askUnsaved: name => ipcRenderer.invoke('dialog:unsaved', name),
   reveal: p => ipcRenderer.invoke('shell:reveal', p),
@@ -38,4 +37,6 @@ contextBridge.exposeInMainWorld('recto', {
   onSystemTheme: on('system-theme'),
   onContextMenu: on('context-menu'),
   onQuickNote: on('quick-note'),
+  onUpdateReady: on('update:ready'),
+  onUpdateFailed: on('update:failed'),
 });

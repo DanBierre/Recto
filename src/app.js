@@ -28,7 +28,7 @@ let settings = {
   theme: 'system', fontSize: 14, wrap: false, lineNums: true, sidebar: false, preview: false,
   folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'warm',
   layout: 'classic', prevLayout: 'classic', font: 'serif', proseLineNums: false, startBlank: false,
-  history: true, quickNote: true,
+  history: true, quickNote: true, autoUpdate: true,
 };
 let systemDark = false;
 let docs = [];
@@ -1383,6 +1383,7 @@ const PREFS = [
     ['trimOnSave', 'Trim spaces at line ends on save'], ['saveOnBlur', 'Save when Recto loses focus'], ['history', 'Keep earlier versions'],
   ]],
   ['Shortcuts', [['quickNote', "Ctrl+Alt+N opens a new note from any app while Recto's open"]]],
+  ['Updates', [['autoUpdate', 'Check for updates when Recto starts']]],
 ];
 let clearArmed = false;
 let quickNoteOk = true;
@@ -1760,15 +1761,16 @@ window.addEventListener('resize', closeMenu);
 window.addEventListener('resize', () => tabsEl.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
 document.addEventListener('scroll', closeMenu, true);
 
-// The only time Recto talks to the internet, and only because you asked.
+// Recto's only trip to the internet: GitHub's release files. Main downloads a newer version by itself.
 async function checkForUpdates() {
   flash('Checking…');
   const r = await api.checkUpdate();
   if (r.error) return toast(r.error);
   if (!r.newer) return toast(`You're on the latest version (${r.current}).`);
-  toast(`Recto ${r.latest} is out. You have ${r.current}. Opening the download page.`);
-  api.openUpdate();
+  toast(`Recto ${r.latest} is out. You have ${r.current}. Downloading it now.`);
 }
+api.onUpdateReady(v => toast(`Recto ${v} is ready. It'll install when you close Recto.`));
+api.onUpdateFailed(() => toast("The update didn't finish downloading. Try Check for updates again in a bit."));
 
 function copyPath(p) {
   navigator.clipboard.writeText(p).then(() => flash('Path copied'));
