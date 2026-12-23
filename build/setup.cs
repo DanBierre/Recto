@@ -125,7 +125,7 @@ class Setup : Form
 
     void Step()
     {
-        // ponytail: progress = installed bytes / unpacked size, read every ~300 ms; on an update the old
+        // Progress = installed bytes / unpacked size, read every ~300 ms; on an update the old
         // files are removed first, so the bar waits until the new copy overtakes them.
         if (running && target < 1 && total > 0 && frames++ % 10 == 0)
             target = Math.Max(target, Math.Min(0.96, Folder(appDir) / (double)total));

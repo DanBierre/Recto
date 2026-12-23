@@ -1402,7 +1402,7 @@ async function openHistory(d = active) {
   });
 }
 
-// ponytail: shows the first 2000 rows; a virtual list if people open huge spreadsheets.
+// Limit: shows the first 2000 rows; a virtual list if people open huge spreadsheets.
 const TABLE_ROWS = 2000;
 function csvTable(text, sep) {
   const rows = parseCsv(text, sep);
@@ -1468,7 +1468,7 @@ function pageOf(d) {
   };
 }
 
-// `to` skips the save dialog (the smoke test uses it).
+// `to` skips the save dialog (for scripts).
 async function exportAs(kind, { d = active, to } = {}) {
   if (!d) return false;
   if (d.view) { flash('Nothing to export here'); return false; }
@@ -2386,7 +2386,7 @@ function openWelcome() {
   if (!settings.setupDone) openSetup();
 })();
 
-// Exposed for the smoke test in tests/app-check.mjs.
+// For poking at Recto from the console.
 window.__recto = {
   docs: () => docs, active: () => active, view, openPath, newFile, save, closeDoc, sessionData, isDirty, setSetting,
   undo: () => undo(view), settings: () => settings, pickEncoding, openFindInFiles, tabMenu,

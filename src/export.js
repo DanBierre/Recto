@@ -1,5 +1,5 @@
 // Turning a document into other things: a printable page, a Word file, CSV and JSON.
-// No DOM in here, so the tests can run it straight in Node.
+// No DOM in here, so it also runs straight in Node.
 import { Marked } from 'marked';
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -181,7 +181,7 @@ function table(t) {
     + `<w:tblGrid>${`<w:gridCol w:w="${width}"/>`.repeat(cols)}</w:tblGrid>${row(t.header, true)}${t.rows.map(r => row(r, false)).join('')}</w:tbl>`;
 }
 
-// ponytail: lists are "• " / "1. " text with an indent, not real Word numbering (numbering.xml). Fine to read and print.
+// Limit: lists are "• " / "1. " text with an indent, not real Word numbering (numbering.xml). Fine to read and print.
 function blocks(tokens, { quote = false, level = 0 } = {}) {
   const out = [];
   for (const t of tokens) {

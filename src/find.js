@@ -40,7 +40,7 @@ export function findPanel(view) {
     recount();
   }
   // A big file is counted a slice at a time, so typing and moving about never wait for it.
-  // ponytail: a regex match that runs across two slices isn't counted. Only files over SLICE have more than one.
+  // Limit: a regex match that runs across two slices isn't counted. Only files over SLICE have more than one.
   let found = [], counted = true, round = 0;
   function recount() {
     clearTimeout(timer);

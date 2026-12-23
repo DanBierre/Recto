@@ -1,14 +1,10 @@
 node_modules/
 dist/
 release/
-.unlazy/
-GATES.md
-QUEUE.md
-
-# dev only: kept on the PC, never public
-tests/
-docs/AUDIT.md
-docs/superpowers/
-scripts/screenshots.mjs
-
-HANDOFF.md
+*.log
+.env
+.env.*
+*.pem
+*.key
+Thumbs.db
+Desktop.ini

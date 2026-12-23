@@ -133,7 +133,7 @@ Commands lists the rest.
 
 ## Build it yourself
 
-You need [Node.js](https://nodejs.org) 20 or newer.
+You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```bash
 npm install

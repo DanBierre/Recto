@@ -1,6 +1,6 @@
 // Text encodings Recto reads and writes: UTF-8 (with or without BOM), UTF-16 LE/BE, Windows-1252, and the
 // two older Japanese ones, Shift-JIS and EUC-JP.
-// Plain CommonJS so main.js and the unit tests can both load it.
+// Plain CommonJS with nothing from Electron in it.
 
 // Bytes 0x80–0x9F in Windows-1252. The rest of 0x00–0xFF matches Latin-1.
 const CP1252 = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8DŽ\x8F\x90‘’“”•–—˜™š›œ\x9DžŸ';

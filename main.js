@@ -157,7 +157,7 @@ function quickNote() {
   win.focus();
   win.webContents.send('quick-note');
 }
-globalThis.__quickNote = quickNote; // lets the smoke check run the hotkey's path without pressing it
+globalThis.__quickNote = quickNote; // so it can be run without pressing the keys
 // False when another app already holds the keys.
 function setQuickNote(on) {
   if (!on) { globalShortcut.unregister(QUICK_NOTE); return true; }
@@ -335,7 +335,7 @@ ipcMain.handle('folder:list', (_e, dir) => {
 });
 
 function listFiles(root) {
-  // ponytail: plain recursive walk capped at 20k files; swap for a watcher-backed index if huge repos feel slow.
+  // Limit: plain recursive walk capped at 20k files; swap for a watcher-backed index if huge repos feel slow.
   const out = [];
   const walk = dir => {
     let entries;
@@ -435,7 +435,7 @@ ipcMain.handle('file:watch', (_e, paths) => {
   for (const [p] of watched) if (!want.has(p)) { fs.unwatchFile(p); watched.delete(p); }
   for (const p of want) {
     if (watched.has(p)) continue;
-    // ponytail: 1 s stat polling per open file; fine for tens of tabs, use fs.watch on folders if it ever matters.
+    // Limit: 1 s stat polling per open file; fine for tens of tabs, use fs.watch on folders if it ever matters.
     const fn = (cur, prev) => { if (cur.mtimeMs !== prev.mtimeMs) win?.webContents.send('file:changed', p); };
     fs.watchFile(p, { interval: 1000 }, fn);
     watched.set(p, fn);

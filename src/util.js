@@ -1,4 +1,4 @@
-// Pure helpers with no DOM or editor imports, so `npm test` can run them in plain Node.
+// Pure helpers with no DOM or editor imports, so they also run in plain Node.
 
 export function detectEol(text) {
   const crlf = (text.match(/\r\n/g) || []).length;
