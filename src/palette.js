@@ -31,6 +31,9 @@ export function closePalette(cancelled = true) {
   document.dispatchEvent(new Event('palette-closed'));
 }
 
+// For a list whose source has fresh rows, like files that just appeared.
+export const refreshPalette = () => { if (paletteOpen() && source) refresh(); };
+
 let token = 0;
 function refresh() {
   const t = ++token;

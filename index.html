@@ -22,19 +22,19 @@
       <div id="side" hidden><div class="side-bar"><span></span><button type="button" aria-label="Close split view">×</button></div><div class="side-ed"></div></div>
       <div id="viewer" hidden></div>
       <div id="empty" hidden>
-        <svg class="glyph nib" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 88L35 50C33 44 33 36 36 30L40 14H60L64 30C67 36 67 44 65 50Z"/><path d="M50 50V90" class="cut"/><circle cx="50" cy="46" r="5" class="cut"/></svg>
-        <ul class="hints">
-          <li data-act="new"><span>New file</span><kbd>Ctrl+N</kbd></li>
-          <li data-act="open"><span>Open file</span><kbd>Ctrl+O</kbd></li>
-          <li data-act="goto"><span>Go to file</span><kbd>Ctrl+P</kbd></li>
-          <li data-act="commands"><span>Commands</span><kbd>Ctrl+Shift+P</kbd></li>
-        </ul>
+        <div class="plate"><svg class="glyph nib" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 88L35 50C33 44 33 36 36 30L40 14H60L64 30C67 36 67 44 65 50Z"/><path d="M50 50V90" class="cut"/><circle cx="50" cy="46" r="5" class="cut"/></svg><p>Recto</p></div>
+        <div class="hints">
+          <button class="btn" data-act="new">New <kbd>Ctrl+N</kbd></button>
+          <button class="btn" data-act="open">Open <kbd>Ctrl+O</kbd></button>
+          <button class="btn" data-act="goto">Go to file <kbd>Ctrl+P</kbd></button>
+          <button class="btn" data-act="commands">Commands <kbd>Ctrl+Shift+P</kbd></button>
+        </div>
         <div class="recent" id="recent" hidden><h2>Recent</h2><ul></ul></div>
         <div class="recent" id="recent-folders" hidden><h2>Folders</h2><ul></ul></div>
         <p class="version" id="version"></p>
       </div>
     </section>
-    <aside id="preview"><iframe sandbox="allow-same-origin allow-popups" title="Markdown preview"></iframe></aside>
+    <aside id="preview"><iframe sandbox="allow-same-origin allow-popups" title="Preview"></iframe></aside>
   </main>
 
   <footer id="status"></footer>
@@ -49,7 +49,7 @@
     <div class="swatches"></div>
     <footer><button class="follow" aria-pressed="false">Follow Windows light and dark</button><span class="hint">Esc to close</span></footer>
   </dialog>
-  <dialog id="prefs" aria-label="Settings">
+  <dialog id="prefs" aria-label="Settings" tabindex="-1">
     <h2>Settings</h2>
     <div class="groups"></div>
     <footer><span class="hint">Esc to close</span></footer>

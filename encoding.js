@@ -1,34 +1,91 @@
-// Text encodings Recto reads and writes: UTF-8 (with or without BOM), UTF-16 LE/BE and Windows-1252.
+// Text encodings Recto reads and writes: UTF-8 (with or without BOM), UTF-16 LE/BE, Windows-1252, and the
+// two older Japanese ones, Shift-JIS and EUC-JP.
 // Plain CommonJS so main.js and the unit tests can both load it.
 
 // Bytes 0x80–0x9F in Windows-1252. The rest of 0x00–0xFF matches Latin-1.
 const CP1252 = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8DŽ\x8F\x90‘’“”•–—˜™š›œ\x9DžŸ';
 
-const LABELS = { utf8: 'UTF-8', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', cp1252: 'Windows-1252' };
+const LABELS = { utf8: 'UTF-8', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', cp1252: 'Windows-1252', sjis: 'Shift-JIS', eucjp: 'EUC-JP' };
+const WEB = { sjis: 'shift_jis', eucjp: 'euc-jp' }; // the names TextDecoder knows them by
 
-// Returns { content, encoding, bom } or { binary: true }.
-function decode(buf) {
+const swapped = buf => Buffer.from(buf.subarray(0, buf.length & ~1)).swap16();
+const strict = (buf, name) => { try { return new TextDecoder(name, { fatal: true }).decode(buf); } catch { return null; } };
+const utf8Bom = buf => buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+
+// UTF-16 with no marker at the start: every second byte of plain Latin text is zero.
+function bareUtf16(buf) {
+  const n = Math.min(buf.length, 8000) & ~1;
+  if (!n || buf.length % 2) return null;
+  let even = 0, odd = 0;
+  for (let i = 0; i < n; i += 2) { if (!buf[i]) even++; if (!buf[i + 1]) odd++; }
+  const half = n / 2;
+  const encoding = odd > half * 0.4 && even < half * 0.05 ? 'utf16le' : even > half * 0.4 && odd < half * 0.05 ? 'utf16be' : null;
+  if (!encoding) return null;
+  const content = (encoding === 'utf16le' ? buf : swapped(buf)).toString('utf16le');
+  return /[\0-\x08\x0e-\x1a]/.test(content) ? null : { content, encoding, bom: false };
+}
+
+// Is this really Japanese, or Western text whose accents and curly quotes happen to pair up into kanji?
+// Real Japanese has kana in it, or at the very least kanji in runs. Curly quotes make lone kanji between letters.
+function looksJapanese(text) {
+  const other = text.match(/[^\x00-\x7f]/g);
+  if (!other) return false;
+  const kana = text.match(/[\u3041-\u3096\u30a1-\u30fa]/g)?.length || 0;
+  if (kana >= other.length * 0.1) return true;
+  return text.match(/[^\x00-\x7f]+/g).every(run => run.length > 1 && /^[\u3000-\u303f\u4e00-\u9fff]+$/.test(run));
+}
+
+// Returns { content, encoding, bom } or { binary: true }. `as` reads it in the encoding the person picked.
+function decode(buf, as) {
+  if (as === 'utf16le' || as === 'utf16be') {
+    const text = (as === 'utf16le' ? buf : swapped(buf)).toString('utf16le');
+    return { content: text.replace(/^\ufeff/, ''), encoding: as, bom: text[0] === '\ufeff' };
+  }
+  if (as) return { content: new TextDecoder(WEB[as] || (as === 'cp1252' ? 'windows-1252' : 'utf-8')).decode(buf), encoding: as, bom: as === 'utf8' && utf8Bom(buf) };
   if (buf[0] === 0xff && buf[1] === 0xfe) return { content: buf.subarray(2).toString('utf16le'), encoding: 'utf16le', bom: true };
-  if (buf[0] === 0xfe && buf[1] === 0xff) {
-    const b = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1)));
-    return { content: b.swap16().toString('utf16le'), encoding: 'utf16be', bom: true };
+  if (buf[0] === 0xfe && buf[1] === 0xff) return { content: swapped(buf.subarray(2)).toString('utf16le'), encoding: 'utf16be', bom: true };
+  if (buf.subarray(0, 8000).includes(0)) return bareUtf16(buf) || { binary: true };
+  // TextDecoder drops the BOM by default, so check the bytes.
+  const utf8 = strict(buf, 'utf-8');
+  if (utf8 !== null) return { content: utf8, encoding: 'utf8', bom: utf8Bom(buf) };
+  for (const encoding of ['sjis', 'eucjp']) {
+    const content = strict(buf, WEB[encoding]);
+    if (content !== null && looksJapanese(content)) return { content, encoding, bom: false };
   }
-  if (buf.subarray(0, 8000).includes(0)) return { binary: true };
-  try {
-    let content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-    // TextDecoder drops the BOM by default, so check the bytes.
-    const bom = buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
-    return { content, encoding: 'utf8', bom };
-  } catch {
-    // Not valid UTF-8: most likely an old Windows (Notepad, Excel CSV) file.
-    return { content: new TextDecoder('windows-1252').decode(buf), encoding: 'cp1252', bom: false };
+  // Not valid UTF-8: most likely an old Windows (Notepad, Excel CSV) file.
+  return { content: new TextDecoder('windows-1252').decode(buf), encoding: 'cp1252', bom: false };
+}
+
+// Node can read Shift-JIS and EUC-JP but not write them, so turn its own reader inside out, once, on first use.
+const tables = {};
+function table(encoding) {
+  if (tables[encoding]) return tables[encoding];
+  const map = new Map(), td = new TextDecoder(WEB[encoding], { fatal: true });
+  const add = (...bytes) => {
+    let c;
+    try { c = td.decode(Uint8Array.from(bytes)); } catch { return; }
+    if (c.length === 1 && !map.has(c)) map.set(c, bytes);
+  };
+  for (let b = 0; b < 0x80; b++) add(b);
+  if (encoding === 'sjis') {
+    for (let b = 0xa1; b <= 0xdf; b++) add(b);
+    const leads = [];
+    for (let a = 0x81; a <= 0xfc; a++) if (a <= 0x9f || a >= 0xe0) leads.push(a);
+    // 0xED and 0xEE repeat characters that live elsewhere. Windows writes the other copy, so those two go last.
+    for (const a of [...leads.filter(l => l !== 0xed && l !== 0xee), 0xed, 0xee]) for (let b = 0x40; b <= 0xfc; b++) if (b !== 0x7f) add(a, b);
+  } else {
+    for (let b = 0xa1; b <= 0xdf; b++) add(0x8e, b);
+    for (let a = 0xa1; a <= 0xfe; a++) for (let b = 0xa1; b <= 0xfe; b++) add(a, b);
+    for (let a = 0xa1; a <= 0xfe; a++) for (let b = 0xa1; b <= 0xfe; b++) add(0x8f, a, b);
   }
+  return (tables[encoding] = map);
 }
 
 // Returns a Buffer, or null when the text has characters the encoding can't hold.
 function encode(text, encoding, bom) {
-  if (encoding === 'utf16le') return Buffer.from('﻿' + text, 'utf16le');
-  if (encoding === 'utf16be') return Buffer.from('﻿' + text, 'utf16le').swap16();
+  const mark = bom ? '\ufeff' : '';
+  if (encoding === 'utf16le') return Buffer.from(mark + text, 'utf16le');
+  if (encoding === 'utf16be') return Buffer.from(mark + text, 'utf16le').swap16();
   if (encoding === 'cp1252') {
     const out = Buffer.alloc(text.length);
     for (let i = 0; i < text.length; i++) {
@@ -40,7 +97,16 @@ function encode(text, encoding, bom) {
     }
     return out;
   }
-  return Buffer.from((bom ? '﻿' : '') + text, 'utf8');
+  if (WEB[encoding]) {
+    const map = table(encoding), out = [];
+    for (const ch of text) {
+      const bytes = map.get(ch);
+      if (!bytes) return null;
+      out.push(...bytes);
+    }
+    return Buffer.from(out);
+  }
+  return Buffer.from(mark + text, 'utf8');
 }
 
 module.exports = { decode, encode, LABELS };

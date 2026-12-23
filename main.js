@@ -5,6 +5,7 @@ const path = require('path');
 const { decode, encode } = require('./encoding');
 const { addVersion, keepOriginal, listVersions, readVersion, historySize, clearHistory } = require('./history.js');
 const { writeAtomic } = require('./safe-write');
+const { keepDraft, listDrafts, dropDraft } = require('./drafts');
 const { zip, docxText } = require('./zip');
 const { menuCommands } = require('./winmenu');
 const { execFile } = require('child_process');
@@ -26,14 +27,19 @@ const MAX_BYTES = 50 * 1024 * 1024;
 let win = null;
 let pendingFiles = filesFromArgv(process.argv);
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// A second Recto hands its files to the first one and leaves.
+const first = app.requestSingleInstanceLock();
+if (!first) app.quit();
+let listening = false; // true once the page has asked for its state, so it can hear 'open-files'
 
 app.on('second-instance', (_e, argv) => {
   const files = filesFromArgv(argv);
+  // Opening several files from Explorer starts a Recto for each, faster than the first one can get ready. Hold on to them.
+  if (!listening) pendingFiles.push(...files);
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.focus();
-  if (files.length) win.webContents.send('open-files', files);
+  if (files.length && listening) win.webContents.send('open-files', files);
 });
 
 function filesFromArgv(argv) {
@@ -46,10 +52,8 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, data) {
-  // Write to a temp file first so a crash mid-write never leaves half a file.
-  const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data));
-  fs.renameSync(tmp, file);
+  // The session holds unsaved work, so it gets the same crash-safe write as a file of yours.
+  writeAtomic(file, Buffer.from(JSON.stringify(data)));
 }
 
 // First-paint colours; the renderer sends the real ones from its CSS once it loads.
@@ -116,6 +120,8 @@ function createWindow() {
 
 Menu.setApplicationMenu(null);
 app.whenReady().then(() => {
+  if (!first) return;
+  stayOffline();
   // NZ English first, falling back to the nearest one Windows has.
   const have = session.defaultSession.availableSpellCheckerLanguages;
   const lang = ['en-NZ', 'en-GB', 'en-AU', 'en-US'].find(l => have.includes(l));
@@ -125,6 +131,22 @@ app.whenReady().then(() => {
   startupUpdateCheck();
 });
 app.on('window-all-closed', () => app.quit());
+
+// Recto's only trip online is the update check, which has a session of its own. A web picture in a Markdown note
+// would be a second one, so previews, prints and exports don't fetch them unless the setting says so.
+// The same goes for a picture on someone else's file server (file://server/…), which would hand over your Windows sign-in.
+let webImages = false;
+const servers = new Set(); // file servers you've opened something from
+function stayOffline() {
+  webImages = readJson(settingsFile, {}).webImages === true;
+  session.defaultSession.webRequest.onBeforeRequest((d, done) => {
+    let u;
+    try { u = new URL(d.url); } catch { return done({}); }
+    const web = /^(https?|wss?):$/.test(u.protocol) && !(webImages && d.resourceType === 'image');
+    const server = u.protocol === 'file:' && u.host && !servers.has(u.host.toLowerCase());
+    done({ cancel: !!(web || server) });
+  });
+}
 
 // Ctrl+Alt+N opens a new note from any app, but only while Recto is open: nothing stays running after.
 const QUICK_NOTE = 'Control+Alt+N';
@@ -149,6 +171,7 @@ app.on('will-quit', () => globalShortcut.unregisterAll());
 ipcMain.handle('state:load', () => {
   const files = pendingFiles;
   pendingFiles = [];
+  listening = true;
   return {
     settings: readJson(settingsFile, {}),
     session: readJson(sessionFile, null),
@@ -159,6 +182,7 @@ ipcMain.handle('state:load', () => {
 });
 
 ipcMain.handle('settings:save', (_e, partial) => {
+  if ('webImages' in partial) webImages = partial.webImages === true;
   writeJson(settingsFile, { ...readJson(settingsFile, {}), ...partial });
 });
 
@@ -200,27 +224,32 @@ nativeTheme.on('updated', () => win?.webContents.send('system-theme', nativeThem
 // ---------- files ----------
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
 
-function readFile(p) {
+// `asText` opens a picture that's really text (an .svg you're editing) as text. `encoding` is one the person picked.
+function readFile(p, { asText = false, encoding } = {}) {
   try {
+    const host = /^[\\/]{2}([^\\/]+)/.exec(p);
+    if (host) servers.add(host[1].toLowerCase());
     const st = fs.statSync(p);
     if (st.isDirectory()) return { path: p, dir: true };
     if (st.size > MAX_BYTES) return { path: p, error: 'That file is over 50 MB, which is too big for Recto.' };
     const ext = path.extname(p).slice(1).toLowerCase();
-    if (IMAGES.has(ext)) return { path: p, view: 'image', mtime: st.mtimeMs };
-    if (ext === 'pdf') return { path: p, view: 'pdf', url: require('url').pathToFileURL(p).href, mtime: st.mtimeMs };
-    if (ext === 'docx') {
+    if (!asText && IMAGES.has(ext)) return { path: p, view: 'image', mtime: st.mtimeMs };
+    if (!asText && ext === 'pdf') return { path: p, view: 'pdf', url: require('url').pathToFileURL(p).href, mtime: st.mtimeMs };
+    if (!asText && ext === 'docx') {
       const text = docxText(fs.readFileSync(p));
       return text == null ? { path: p, error: "Couldn't read the text in that Word file." } : { path: p, extracted: text, mtime: st.mtimeMs };
     }
-    const r = decode(fs.readFileSync(p));
+    const r = decode(fs.readFileSync(p), encoding);
     if (r.binary) return { path: p, error: "That looks like a binary file, so Recto won't open it." };
     return { path: p, ...r, mtime: st.mtimeMs };
   } catch (err) {
-    return { path: p, missing: err.code === 'ENOENT', error: err.code === 'ENOENT' ? 'File not found.' : err.message };
+    // The whole drive or server being away isn't the same as the file being deleted.
+    const away = !fs.existsSync(path.parse(p).root);
+    return { path: p, away, missing: err.code === 'ENOENT' && !away, error: away ? "its drive isn't connected." : err.code === 'ENOENT' ? 'File not found.' : err.message };
   }
 }
 
-ipcMain.handle('file:read', (_e, p) => readFile(p));
+ipcMain.handle('file:read', (_e, p, opts) => readFile(p, opts));
 
 // Plain words for the save errors people actually hit. Anything else keeps the system's own text.
 function saveError(err) {
@@ -250,8 +279,15 @@ ipcMain.handle('image:save', (_e, notePath, bytes, name) => {
   }
 });
 
-ipcMain.handle('file:write', (_e, p, content, encoding, bom) => {
+// `expect` is the file's time when Recto last read or wrote it. If that has moved on, another program has saved since:
+// say so and write nothing.
+ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect) => {
   try {
+    if (expect) {
+      let now = null;
+      try { now = fs.statSync(p).mtimeMs; } catch {}
+      if (now !== null && now !== expect) return { ok: false, conflict: true };
+    }
     let buf = encode(content, encoding, bom);
     // Text that Windows-1252 can't hold gets saved as UTF-8 rather than lost.
     if (!buf) { encoding = 'utf8'; bom = false; buf = encode(content, encoding, bom); }
@@ -270,6 +306,9 @@ ipcMain.handle('history:list', (_e, p) => listVersions(histRoot, p));
 ipcMain.handle('history:read', (_e, p, file) => readVersion(histRoot, p, file));
 ipcMain.handle('history:size', () => historySize(histRoot));
 ipcMain.handle('history:clear', () => clearHistory(histRoot));
+ipcMain.handle('drafts:keep', (_e, draft) => { try { return keepDraft(histRoot, draft); } catch { return null; } });
+ipcMain.handle('drafts:list', () => listDrafts(histRoot));
+ipcMain.handle('drafts:drop', (_e, id) => dropDraft(histRoot, id));
 
 ipcMain.handle('file:open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
@@ -314,11 +353,29 @@ function listFiles(root) {
 
 ipcMain.handle('folder:files', (_e, root) => listFiles(root));
 
+// Tell the page when files come and go in the open folder, so the sidebar and Go to file keep up.
+let folderWatch = null, folderTimer = 0;
+ipcMain.handle('folder:watch', (_e, root) => {
+  folderWatch?.close();
+  folderWatch = null;
+  clearTimeout(folderTimer);
+  if (!root) return;
+  try {
+    folderWatch = fs.watch(root, { recursive: true }, (type, name) => {
+      if (type !== 'rename' || String(name).split(/[\\/]/).some(part => IGNORE.has(part))) return;
+      clearTimeout(folderTimer);
+      folderTimer = setTimeout(() => win?.webContents.send('folder:changed'), 400);
+    });
+    folderWatch.on('error', () => {}); // an unplugged drive: the sidebar just stops updating
+  } catch {}
+});
+
 // Find in files. A newer search makes the older one give up.
 let searchId = 0;
-ipcMain.handle('folder:search', async (_e, root, query) => {
+ipcMain.handle('folder:search', (_e, root, query) => searchFiles(listFiles(root), query));
+ipcMain.handle('files:search', (_e, paths, query) => searchFiles(paths, query));
+async function searchFiles(files, query) {
   const id = ++searchId;
-  const files = listFiles(root);
   // Smart case: an all lower case query ignores case.
   const fold = query === query.toLowerCase();
   const out = [];
@@ -341,7 +398,7 @@ ipcMain.handle('folder:search', async (_e, root, query) => {
     }
   }
   return out;
-});
+}
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
 
@@ -400,7 +457,10 @@ ipcMain.handle('doc:pdf', async (_e, html, p) => {
   try {
     w = await htmlWindow(html);
     const pdf = await w.webContents.printToPDF({
-      pageSize: 'A4', printBackground: true, margins: { top: 0.75, bottom: 0.75, left: 0.7, right: 0.7 },
+      pageSize: 'A4', printBackground: true, margins: { top: 0.8, bottom: 0.9, left: 0.8, right: 0.8 },
+      // The page number at the outer foot, where a right-hand page has it.
+      displayHeaderFooter: true, headerTemplate: '<span></span>',
+      footerTemplate: '<div style="width:100%;padding:0 0.8in;text-align:right;font:8pt Georgia,serif;color:#777"><span class="pageNumber"></span></div>',
     });
     fs.writeFileSync(p, pdf);
     return { ok: true };

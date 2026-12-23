@@ -41,11 +41,11 @@ Recto is free and [MIT licensed](LICENSE).
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/palette.png" alt="The command palette, open over a file"><br><sub><b>Command palette.</b> <code>Ctrl+Shift+P</code>. Every setting lives here too.</sub></td>
+    <td width="50%"><img src="docs/screenshots/palette.png" alt="The command list, open over a file"><br><sub><b>Commands.</b> <code>Ctrl+Shift+P</code>. Every setting lives here too.</sub></td>
     <td width="50%"><img src="docs/screenshots/goto-file.png" alt="Go to file, searching the open folder"><br><sub><b>Go to file.</b> <code>Ctrl+P</code>. Start with <code>:</code>, <code>@</code> or <code>&gt;</code> for a line, a symbol or a command.</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/markdown-preview.png" alt="A Markdown file with a rendered preview beside it"><br><sub><b>Markdown preview.</b> <code>Ctrl+Shift+M</code>.</sub></td>
+    <td><img src="docs/screenshots/markdown-preview.png" alt="A Markdown file with a rendered preview beside it"><br><sub><b>Preview.</b> <code>Ctrl+Shift+M</code>. Your note as a printed page, in your own font.</sub></td>
     <td><img src="docs/screenshots/page-layout.png" alt="The Page layout in a dark green theme"><br><sub><b>Page layout.</b> A centred sheet, nice for writing.</sub></td>
   </tr>
   <tr>
@@ -68,11 +68,16 @@ The first time it runs, Recto asks a few quick questions (theme, layout, font, r
 - Tabs that come back after a restart, unsaved ones included
 - Syntax highlighting for the usual languages
 - **Print, or export to PDF, a web page, a Word document or plain text.** Click **Export** at the top right, or press `Ctrl+Shift+E`
-- A few labelled buttons at the top right that fit the file: Find and Export on every file, Preview for Markdown, Table and To JSON for CSV, and Split for the rest
-- Go to file, go to line, go to symbol and a command palette
-- Find and replace, plus find in files across an open folder
+- A few labelled buttons at the top right that fit the file: Find and Export on every file, Preview for notes, Table and To JSON for CSV, and Split for code
+- Go to file, go to line, go to symbol and a searchable list of commands
+- Find and replace with a match count, plus find across an open folder
+- Search my notes: one box over your open tabs, recent files and closed drafts. No folder needed
 - Multiple cursors, column select, move and duplicate lines
-- Markdown preview
+- Preview for Markdown and plain notes. Tick boxes work, and links open your other notes
+- Markdown marks tuck away until your cursor's on the line. You can turn that off
+- Furigana: write `漢字《かんじ》` and Preview, print and exports put the reading above the word
+- Lists carry on when you press Enter, in plain text notes too
+- Closed a note without saving? `Ctrl+Shift+T` brings it back for 30 days
 - Split view: a read-only copy of any tab beside the one you're typing in
 - Pin a tab to keep it at the left and safe from a stray close
 - Word and character counts, and a Wrap button in the status bar
@@ -82,8 +87,8 @@ The first time it runs, Recto asks a few quick questions (theme, layout, font, r
 - Opens more than text: pictures and PDFs to look at, CSV files as a table, and the words out of Word files
 - Eight themes to pick from: Paper, Ink, Cloud, Slate, Sage, Forest, Rose and Plum, or follow Windows light and dark
 - Three layouts: Classic, Page (a centred sheet, nice for writing) and Focus
-- Pick your own fonts from the palette (`Font: choose…`): one for notes, one for code. It only lists fonts installed on your computer, shows each in its own style, and previews as you move
-- Keeps your file's encoding (UTF-8, UTF-16, Windows-1252) and line endings (Windows or Unix) as they were. A file with a mix of the two gets tidied to one style, and Recto tells you when it opens
+- Pick your own fonts from Commands (`Font: choose…`): one for notes, one for code. It only lists fonts installed on your computer, shows each in its own style, and previews as you move
+- Keeps your file's encoding (UTF-8, UTF-16, Windows-1252, and Shift-JIS or EUC-JP for older Japanese files) and line endings (Windows or Unix) as they were. A file with a mix of the two gets tidied to one style, and Recto tells you when it opens
 - Can start with a blank page instead of your last files, if you'd rather
 - "Edit with Recto" in the Explorer right-click menu
 
@@ -93,11 +98,11 @@ Most of these came from people's gripes about the editors they already use. Rect
 
 - **No AI, no account.** It's a text editor. There's nothing to sign in to and nothing trying to finish your sentences.
 - **No licence pop-ups or update nags.** It's free, and it won't interrupt you to say so.
-- **Sends nothing but an update check.** No telemetry, no crash reports. When Recto starts it asks GitHub if there's a newer version, and downloads it if there is. It installs when you close Recto. That's the only trip it makes, and you can turn it off in Settings. Your words stay on your computer.
+- **Sends nothing but an update check.** No telemetry, no crash reports. When Recto starts it asks GitHub if there's a newer version, and downloads it if there is. It installs when you close Recto. That's the only trip it makes, and you can turn it off in Settings. Pictures from the web don't load in Preview unless you switch them on. Your words stay on your computer.
 - **Quiet notes instead of pop-ups.** Saved, exported, reloaded: a small note shows in the corner and fades. Nothing to click away.
 - **No clutter.** No toolbars, no ribbon, no minimap. Focus mode (`F11`) hides the rest too.
-- **Settings live in the command palette.** Type what you want to change. No settings page to dig through.
-- **Reloads saved files quietly.** If another program changes a file you haven't touched, Recto just shows the new version. If you've got unsaved edits, it keeps them and lets you know, so you choose.
+- **Settings you can type.** Press `Ctrl+Shift+P` and type what you want to change. There's one small Settings panel too, on `Ctrl+,`.
+- **Reloads saved files quietly.** If another program changes a file you haven't touched, Recto just shows the new version. If you've got unsaved edits, it keeps them and lets you know, and it asks before saving over the other version.
 - **Unsaved tabs come back.** Close it, restart Windows, whatever. Your drafts are there next time.
 - **Opening a file twice goes to the tab you've already got.** No second copy to get confused by.
 - **No preview tabs.** A file you open stays open until you close it.
@@ -108,23 +113,23 @@ Most of these came from people's gripes about the editors they already use. Rect
 | Keys | Does |
 | --- | --- |
 | `Ctrl+P` | Go to file |
-| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+Shift+P` | Commands |
 | `Ctrl+G` / `Ctrl+R` | Go to line / symbol |
 | `Ctrl+F` / `Ctrl+H` | Find / replace |
-| `Ctrl+Shift+F` | Find in files |
+| `Ctrl+Shift+F` | Find in folder, or search your notes |
 | `Ctrl+D` | Select next match |
 | `Ctrl+Shift+L` | Cursor on each selected line |
 | `Ctrl+Shift+D` | Duplicate line |
 | `Ctrl+Shift+K` | Delete line |
 | `Ctrl+/` | Toggle comment |
-| `Ctrl+Shift+T` | Reopen closed tab |
+| `Ctrl+Shift+T` | Reopen closed tab or draft |
 | `Ctrl+B` | Sidebar |
-| `Ctrl+Shift+M` | Markdown preview |
+| `Ctrl+Shift+M` | Preview |
 | `F11` | Focus mode |
 | `Ctrl+Shift+E` | Export or print |
 | `Alt+Z` | Word wrap |
 
-The command palette lists the rest.
+Commands lists the rest.
 
 ## Build it yourself
 

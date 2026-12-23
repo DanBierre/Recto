@@ -6,9 +6,9 @@ export function detectEol(text) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-// True when a file has both CRLF and bare LF line endings.
+// True when a file has more than one kind of line ending: CRLF, LF or the lone CR of old Macs and progress bars.
 export function mixedEol(text) {
-  return /\r\n/.test(text) && /(?<!\r)\n/.test(text);
+  return /\r\n/.test(text) + /(?<!\r)\n/.test(text) + /\r(?!\n)/.test(text) > 1;
 }
 
 export function basename(p) {
@@ -130,9 +130,37 @@ export function countChars(text) {
   return n;
 }
 
+// Words have a letter or a number in them, so Markdown's marks (#, -, |, ---) don't count.
 export function countWords(text) {
-  const m = text.match(/\S+/g);
-  return m ? m.length : 0;
+  let n = 0;
+  for (const m of text.matchAll(/\S+/g)) if (/[\p{L}\p{N}]/u.test(m[0])) n++;
+  return n;
+}
+
+// What an unsaved note is called: its first line with words on it, without the Markdown marks in front.
+export function noteName(lines) {
+  for (const line of lines) {
+    const t = line.replace(/^[\s#>*+•・-]+(\[[ xX]\]\s*)?/, '').replace(/[*_`]+/g, '').trim();
+    if (/[\p{L}\p{N}]/u.test(t)) return t.length > 32 ? t.slice(0, 31).trimEnd() + '…' : t;
+  }
+  return '';
+}
+
+// Enter on a list line in a plain note. Returns the mark for the next line, '' to end the list, or null when it isn't a list.
+export function nextListMark(line) {
+  const m = /^(\s*)(?:([-*+•]\s+)|(・(?!・)\s*)|(\d{1,3})([.)]\s+))(\[[ xX]\]\s+)?/.exec(line);
+  if (!m) return null;
+  if (line.length === m[0].length) return '';
+  return m[1] + (m[2] || m[3] || Number(m[4]) + 1 + m[5]) + (m[6] ? '[ ] ' : '');
+}
+
+// The smallest edit that turns one text into another: skip what's the same at both ends.
+export function smallestEdit(a, b) {
+  let from = 0, end = 0;
+  const max = Math.min(a.length, b.length);
+  while (from < max && a[from] === b[from]) from++;
+  while (end < max - from && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  return { from, to: a.length - end, insert: b.slice(from, b.length - end) };
 }
 
 // Guess the file's indent: tabs or spaces, and how many spaces.

@@ -1,18 +1,17 @@
 import { Text } from '@codemirror/state';
 import { undo, isolateHistory } from '@codemirror/commands';
-import { MergeView } from '@codemirror/merge';
+import { MergeView, diff } from '@codemirror/merge';
 import { openSearchPanel } from '@codemirror/search';
-import { marked } from 'marked';
 import {
   EditorState, EditorView, EditorSelection, extensions, language, wrapping, gutters, indentation, indentExtension,
-  spelling, whitespace, spellExt, whitespaceExt, referenceExtensions,
+  spelling, whitespace, marks, spellExt, whitespaceExt, marksExt, languageSetup, referenceExtensions,
 } from './editor.js';
 import { lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
-import { foldGutter } from '@codemirror/language';
-import { LANGUAGES, languageLabel, languageExtension } from './languages.js';
-import { openPalette, closePalette, paletteOpen } from './palette.js';
-import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension } from './util.js';
-import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv } from './export.js';
+import { foldGutter, ensureSyntaxTree } from '@codemirror/language';
+import { LANGUAGES, languageLabel } from './languages.js';
+import { openPalette, closePalette, paletteOpen, refreshPalette } from './palette.js';
+import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit } from './util.js';
+import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv, formatJson, bodyHtml, PAGE } from './export.js';
 
 const api = window.recto;
 const $ = s => document.querySelector(s);
@@ -29,6 +28,7 @@ let settings = {
   folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'warm',
   layout: 'classic', prevLayout: 'classic', font: 'serif', proseLineNums: false, startBlank: false,
   history: true, quickNote: true, autoUpdate: true,
+  keepDrafts: true, measure: true, quietMarks: true, webImages: false,
 };
 let systemDark = false;
 let docs = [];
@@ -50,22 +50,26 @@ Hey, thanks for giving it a go. This is a normal note, so type over it, save it 
 
 ## A few things to try
 
-- **Preview** at the top right shows this note as a page. Or press \`Ctrl+Shift+M\`.
+- **Preview** at the top right shows this note as a printed page. Or press \`Ctrl+Shift+M\`.
 - **Export** saves it as a PDF, a web page, a Word document or plain text. You can print from there too.
 - \`Ctrl+P\` finds a file in an open folder.
-- \`Ctrl+Shift+P\` opens the command palette. Every setting lives there, so type what you want to change.
+- \`Ctrl+Shift+P\` opens the list of commands. Every setting is in there, so type what you want to change.
 - \`F11\` hides everything but the page.
 
 That's about it. Have fun.
 `;
-const isDirty = d => (d.path ? !textOf(d).eq(d.saved) : textOf(d).length > 0 && !(d.title === 'Welcome.md' && textOf(d).toString() === WELCOME));
-const docName = d => (d.path ? basename(d.path) : d.title || 'untitled');
+const samePath = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+const isEdited = d => !!d.path && !d.view && !textOf(d).eq(d.saved);
+// A file that's been deleted counts as unsaved: this tab is the last copy.
+const isDirty = d => (d.view ? false : d.path ? !!d.missing || !textOf(d).eq(d.saved) : textOf(d).length > 0 && !(d.title === 'Welcome.md' && textOf(d).toString() === WELCOME));
+// An unsaved note goes by its first line, so a row of them can be told apart.
+const docName = d => (d.path ? basename(d.path) : d.title || noteName(textOf(d).iterLines(1, Math.min(6, textOf(d).lines + 1))) || 'untitled');
 
 function makeState(d, text, selection) {
   return EditorState.create({
     doc: text,
     selection,
-    extensions: extensions({ lang: d.lang, wrap: d.wrap, lineNums: lineNumsFor(d), indent: d.indent, spell: spells(d), ws: settings.showWhitespace, onUpdate }),
+    extensions: extensions({ lang: d.lang, wrap: d.wrap, lineNums: lineNumsFor(d), indent: d.indent, spell: spells(d), ws: settings.showWhitespace, quiet: hidesMarks(d), onUpdate }),
   });
 }
 
@@ -113,7 +117,7 @@ function onUpdate(u) {
   if (u.docChanged) {
     renderTabs();
     scheduleSession();
-    if (settings.preview) schedulePreview();
+    if (previews(active)) schedulePreview();
   }
   if (u.docChanged || u.selectionSet) renderStatus();
 }
@@ -125,6 +129,8 @@ const spells = d => settings.spellcheck && PROSE.has(d.lang);
 // Notes and letters don't need line numbers; code does. Each kind keeps its own setting.
 const lineNumsFor = d => (PROSE.has(d.lang) ? settings.proseLineNums : settings.lineNums);
 
+const hidesMarks = d => settings.quietMarks && d.lang === 'markdown';
+
 // Everything a tab's look depends on that can change while it sits in the background.
 function docEffects(d) {
   return [
@@ -132,6 +138,7 @@ function docEffects(d) {
     gutters.reconfigure(zen ? [] : gutterExt(d)),
     spelling.reconfigure(spellExt(spells(d))),
     whitespace.reconfigure(whitespaceExt(settings.showWhitespace)),
+    marks.reconfigure(marksExt(hidesMarks(d))),
   ];
 }
 
@@ -151,7 +158,7 @@ function newDoc({ path = null, text = '', lang, saved, eol = '\r\n', encoding = 
   d.wrap = wrap ?? (PROSE.has(d.lang) || settings.wrap);
   d.indent = detectIndent(text, { tabs: false, size: d.lang === 'python' ? 4 : 2 });
   d.state = makeState(d, text, selection);
-  d.saved = saved ? Text.of(saved.split('\n')) : d.state.doc;
+  d.saved = saved !== undefined ? Text.of(saved.split('\n')) : d.state.doc; // '' is a real answer: an empty file
   return d;
 }
 
@@ -175,11 +182,10 @@ function activate(d, { focus = true } = {}) {
   // Focus only once the editor is visible, or the first file from the welcome screen gets no cursor.
   if (d && focus && !$('#editor').hidden) view.focus();
   if (!d) renderRecent();
-  document.title = d ? `${docName(d)} · Recto` : 'Recto';
   renderTabs();
   renderStatus();
   renderSidebar();
-  if (settings.preview) renderPreview();
+  layoutPreview();
   scheduleSession();
 }
 
@@ -188,6 +194,7 @@ function gutterExt(d) {
 }
 
 function renderTabs() {
+  document.title = active ? `${docName(active)} · Recto` : 'Recto';
   tabsEl.textContent = '';
   const names = docs.map(docName);
   for (const d of docs) {
@@ -273,10 +280,14 @@ async function closeEach(list) {
 tabsEl.addEventListener('dblclick', e => { if (e.target === tabsEl) newFile(); });
 tabsEl.addEventListener('wheel', e => { tabsEl.scrollLeft += e.deltaY; }, { passive: true });
 
-// Recto's own "save changes?" box. Answers 0 save, 1 don't save, 2 cancel; Esc counts as cancel.
+// Recto's own question box. Answers 0 save, 1 the other choice, 2 cancel; Esc counts as cancel.
 const unsavedEl = $('#unsaved');
-function askUnsaved(name) {
-  unsavedEl.querySelector('em').textContent = name;
+function ask(question, name, detail, save, no) {
+  const [before, after] = question.split('*');
+  unsavedEl.querySelector('.q').replaceChildren(before, Object.assign(document.createElement('em'), { textContent: name }), after);
+  unsavedEl.querySelector('.d').textContent = detail;
+  unsavedEl.querySelector('.go').textContent = save;
+  unsavedEl.querySelector('[value=no]').textContent = no;
   return new Promise(resolve => {
     unsavedEl.addEventListener('close', () => resolve({ save: 0, no: 1 }[unsavedEl.returnValue] ?? 2), { once: true });
     unsavedEl.returnValue = '';
@@ -285,15 +296,28 @@ function askUnsaved(name) {
   });
 }
 
+const askUnsaved = d => (d.missing
+  ? ask('Save * again?', docName(d), 'It was deleted outside Recto, so this tab is the last copy.', 'Save', "Don't save")
+  : ask('Save changes to *?', docName(d), settings.keepDrafts ? "If you don't, Ctrl+Shift+T brings it back for the next 30 days." : "Your changes are lost if you don't save them.", 'Save', "Don't save"));
+
 async function closeDoc(d, { ask = true } = {}) {
+  if (d.closing) return false; // a second Ctrl+W while the first is still asking or saving
+  let draft = null;
   if (ask && isDirty(d)) {
-    activate(d);
-    const r = await askUnsaved(docName(d));
-    if (r === 2) return false;
-    if (r === 0 && !(await save(d))) return false;
+    d.closing = true;
+    try {
+      activate(d);
+      const r = await askUnsaved(d);
+      if (r === 2) return false;
+      if (r === 0 && !(await save(d))) return false;
+      if (r === 0 && isDirty(d)) return false; // you typed more while it was saving
+      if (r === 1 && settings.keepDrafts) draft = await api.keepDraft({ title: d.path ? basename(d.path) : d.title, lang: d.lang, text: textOf(d).toString() });
+    } finally { d.closing = false; }
   }
-  if (d.path) closedStack.push(d.path);
   const i = docs.indexOf(d);
+  if (i < 0) return true;
+  if (draft) closedStack.push({ draft });
+  else if (d.path) closedStack.push(d.path);
   docs.splice(i, 1);
   if (d === active) {
     active = null;
@@ -303,6 +327,13 @@ async function closeDoc(d, { ask = true } = {}) {
   watchOpenFiles();
   scheduleSession();
   return true;
+}
+
+// Ctrl+W and the Close tab command. A pin is there to stop exactly this.
+function closeActive() {
+  if (!active) return;
+  if (active.pinned) return flash('This tab is pinned. Right-click it to unpin or close it');
+  closeDoc(active);
 }
 
 function cycle(step) {
@@ -322,13 +353,16 @@ function isBlankUntitled(d) {
   return d && !d.path && !isDirty(d);
 }
 
-async function openPath(p, { focus = true, line } = {}) {
-  const same = x => x && x.toLowerCase() === p.toLowerCase();
-  const open = docs.find(d => same(d.path) || same(d.source));
-  if (open) { activate(open, { focus }); if (line) goToLine(line); return open; }
+async function openPath(p, { focus = true, line, asText = false } = {}) {
+  const already = () => {
+    const open = docs.find(d => samePath(d.path, p) || samePath(d.source, p));
+    if (open) { activate(open, { focus }); if (line) goToLine(line); }
+    return open;
+  };
+  if (already()) return active;
   // A slow disk or network drive gets a note, so it doesn't look like nothing happened.
   const slow = setTimeout(() => flash('Opening…'), 300);
-  const r = await api.readFile(p);
+  const r = await api.readFile(p, { asText });
   clearTimeout(slow);
   if (r.dir) { setFolder(p); return null; }
   if (r.error) {
@@ -341,6 +375,7 @@ async function openPath(p, { focus = true, line } = {}) {
     flash('Opening a big file…');
     await new Promise(done => setTimeout(done, 60));
   }
+  if (already()) return active; // opened twice in a hurry: the other one got here first
   let d;
   if (r.view) {
     // Images and PDFs are shown, not edited.
@@ -384,11 +419,14 @@ function pruneRecent(p) {
   renderRecent();
 }
 
+// Spaces at line ends mean something in these: an empty last column, an unchanged line in a patch, a line break in Markdown.
+const trims = (d, p) => settings.trimOnSave && d.lang !== 'markdown' && !/\.(tsv|csv|diff|patch)$/i.test(p || d.title || '');
+
 function trimmed(text) {
   return text.replace(/[ \t]+$/gm, '');
 }
 
-async function save(d = active, { as = false } = {}) {
+async function save(d = active, { as = false, quiet = false, force = false } = {}) {
   if (!d) return false;
   if (d.view) { flash('Recto shows this one but doesn\'t edit it'); return false; }
   let p = d.path;
@@ -399,8 +437,12 @@ async function save(d = active, { as = false } = {}) {
     const suggested = d.path || ((dir ? dir + '\\' : '') + withExtension(d.title || firstLine || 'untitled', d.lang));
     p = await api.saveDialog(suggested, saveFilters(suggested, d.lang));
     if (!p) return false;
+    force = true; // the save box already asked about replacing a file
   }
-  if (settings.trimOnSave && d === active) {
+  // Saving over a file that's open in another tab: that tab would be left showing the old text.
+  const other = docs.find(x => x !== d && samePath(x.path, p));
+  if (other && isEdited(other)) { toast(`${basename(p)} is open in another tab with unsaved changes. Save or close that one first.`); return false; }
+  if (trims(d, p) && d === active) {
     // Trim trailing spaces, but leave the line the cursor sits on alone so typing isn't disturbed.
     const cur = view.state.doc.lineAt(view.state.selection.main.head).number;
     const changes = [];
@@ -408,12 +450,14 @@ async function save(d = active, { as = false } = {}) {
       if (n === cur) continue;
       const line = view.state.doc.line(n);
       const m = /[ \t]+$/.exec(line.text);
-      if (m && d.lang !== 'markdown') changes.push({ from: line.from + m.index, to: line.to });
+      if (m) changes.push({ from: line.from + m.index, to: line.to });
     }
     if (changes.length) view.dispatch({ changes });
   }
-  const text = textOf(d).sliceString(0, undefined, d.eol);
-  const r = await api.writeFile(p, text, d.encoding, d.bom);
+  // Keep hold of exactly what's being saved. You may type more before the disk answers.
+  const doc = textOf(d);
+  const r = await api.writeFile(p, doc.sliceString(0, undefined, d.eol), d.encoding, d.bom, force ? 0 : d.mtime);
+  if (r.conflict) return settleConflict(d, { quiet });
   if (!r.ok) { toast(`Couldn't save ${basename(p)}: ${r.error}`); return false; }
   if (r.encoding !== d.encoding) toast(`Some characters don't fit ${ENCODINGS[d.encoding]}, so ${docName(d)} was saved as UTF-8.`);
   d.encoding = r.encoding;
@@ -421,10 +465,12 @@ async function save(d = active, { as = false } = {}) {
   const renamed = p !== d.path;
   d.path = p;
   d.mtime = r.mtime;
-  d.saved = textOf(d);
+  d.saved = doc;
   d.changedOnDisk = false;
   d.missing = false;
+  if (other && docs.includes(other)) docs.splice(docs.indexOf(other), 1);
   if (renamed) {
+    d.view = undefined;
     const lang = languageFor(p, stateOf(d).doc.sliceString(0, 200));
     if (lang !== d.lang) setLanguage(lang, d);
     addRecent(p);
@@ -437,13 +483,29 @@ async function save(d = active, { as = false } = {}) {
   return true;
 }
 
+// The file changed on disk since Recto last read it, and you're about to save over that.
+async function settleConflict(d, { quiet }) {
+  const r = await api.readFile(d.path, { asText: true, encoding: d.picked });
+  // Only the time moved on (a sync or a virus scan touched it). The words are the ones we know, so carry on.
+  if (r.content !== undefined && Text.of(r.content.split(/\r\n?|\n/)).eq(d.saved)) return save(d, { quiet, force: true });
+  const known = d.changedOnDisk;
+  d.changedOnDisk = true;
+  renderTabs();
+  renderStatus();
+  if (quiet) { if (!known) toast(changedNote(d)); return false; }
+  const a = await ask('Save over *?', docName(d), 'Another program changed this file after you opened it. Saving replaces its version with yours.', 'Save over it', 'Compare first');
+  if (a === 1) { if (d !== active) activate(d); compareSaved(d); }
+  return a === 0 ? save(d, { force: true }) : false;
+}
+const changedNote = d => `${docName(d)} changed outside Recto. Your edits are kept. Click "Changed on disk" at the bottom to take theirs.`;
+
 async function saveAll() {
   for (const d of docs) if (isDirty(d) && d.path) await save(d);
 }
 
 async function reloadFromDisk(d, { force = false } = {}) {
   if (!d.path) return;
-  const r = await api.readFile(d.path);
+  const r = await api.readFile(d.path, { asText: !d.view, encoding: d.picked });
   if (r.missing) {
     if (!d.missing) {
       d.missing = true;
@@ -454,18 +516,21 @@ async function reloadFromDisk(d, { force = false } = {}) {
     return;
   }
   if (r.error) return;
+  if (d.missing) { d.missing = false; renderTabs(); renderStatus(); } // it's back
   if (r.mtime === d.mtime && !force) return;
   if (d.view) { d.mtime = r.mtime; if (d === active) renderViewer(); return; }
-  if (isDirty(d) && !force) {
+  if (r.content === undefined) return;
+  if (isEdited(d) && !force) {
     d.changedOnDisk = true;
     renderTabs();
-    toast(`${docName(d)} changed outside Recto. Your edits are kept. Use "Reload from disk" to take theirs.`);
+    renderStatus();
+    toast(changedNote(d));
     return;
   }
   const text = r.content.replace(/\r\n?/g, '\n');
   const cur = textOf(d);
-  // Replace as one change so Ctrl+Z can bring your version back.
-  const tr = stateOf(d).update({ changes: { from: 0, to: cur.length, insert: text } });
+  // Change only what's different, so the cursor and the scroll stay put. It's still one step, so Ctrl+Z can bring your version back.
+  const tr = stateOf(d).update({ changes: editsBetween(cur.toString(), text), annotations: isolateHistory.of('full') });
   if (d === active) view.dispatch(tr); else d.state = tr.state;
   d.saved = textOf(d);
   d.mtime = r.mtime;
@@ -479,15 +544,25 @@ async function reloadFromDisk(d, { force = false } = {}) {
   if (d === active) renderViewer();
 }
 
+function editsBetween(a, b) {
+  const one = smallestEdit(a, b);
+  const was = a.slice(one.from, one.to);
+  if (was.length + one.insert.length > 2e5) return one; // a big rewrite: finding each small change isn't worth the wait
+  return diff(was, one.insert, { scanLimit: 500 }).map(c => ({ from: one.from + c.fromA, to: one.from + c.toA, insert: one.insert.slice(c.fromB, c.toB) }));
+}
+
 function watchOpenFiles() {
   api.watch(docs.filter(d => d.path).map(d => d.path));
 }
 
-api.onFileChanged(p => {
-  const d = docs.find(x => x.path === p);
-  if (d) reloadFromDisk(d);
+api.onFileChanged(p => { for (const d of docs.filter(x => samePath(x.path, p))) reloadFromDisk(d); });
+// Files handed over while the last session is still loading wait their turn.
+let restored = false;
+let waiting = [];
+api.onOpenFiles(async paths => {
+  if (!restored) { waiting.push(...paths); return; }
+  for (const p of paths) await openPath(p);
 });
-api.onOpenFiles(paths => paths.forEach(p => openPath(p)));
 // Ctrl+Alt+N from anywhere: clear whatever is in the way and start a fresh note.
 api.onQuickNote(() => {
   document.querySelectorAll('dialog[open]:not(#setup)').forEach(d => d.close()); // closing setup would mark first run done
@@ -511,18 +586,21 @@ function scheduleSession() {
   sessionTimer = setTimeout(saveSession, 600);
 }
 
+let awayTabs = []; // tabs whose drive isn't connected: kept in the session so they come back when it is
+
 function sessionData() {
   if (active) { active.state = view.state; active.scroll = view.scrollDOM.scrollTop; }
   return {
     active: docs.indexOf(active),
     split: docs.indexOf(splitDoc),
+    away: awayTabs,
     closed: closedStack.slice(-20),
     docs: docs.map(d => {
       const st = stateOf(d);
       const dirty = isDirty(d);
       return {
         path: d.path, title: d.title, lang: d.lang, wrap: d.wrap, eol: d.eol, encoding: d.encoding, bom: d.bom, mtime: d.mtime,
-        view: d.view, table: d.table, source: d.source, near: d.near, pinned: d.pinned,
+        view: d.view, table: d.table, source: d.source, near: d.near, pinned: d.pinned, picked: d.picked,
         text: dirty || !d.path ? st.doc.toString() : undefined,
         saved: dirty && d.path ? d.saved.toString() : undefined,
         anchor: st.selection.main.anchor, head: st.selection.main.head, scroll: d.scroll,
@@ -531,50 +609,77 @@ function sessionData() {
   };
 }
 
+let sessionTrouble = false;
 function saveSession() {
   clearTimeout(sessionTimer);
-  api.saveSessionSync(sessionData());
+  if (!restored) return; // a half-loaded list of tabs must never replace the real one
+  const ok = api.saveSessionSync(sessionData());
+  if (!ok && !sessionTrouble) toast("Recto can't keep your unsaved tabs right now. Is the disk full? Save your work to be safe.");
+  sessionTrouble = !ok;
 }
 
 window.addEventListener('beforeunload', saveSession);
 
 async function restoreSession(session) {
   if (!session?.docs) return;
-  for (const s of session.docs) {
-    let text = s.text, saved = s.saved, mtime = s.mtime;
-    // A blank start keeps only work that isn't saved anywhere else.
-    if (settings.startBlank && (text === undefined || (!s.path && !text))) continue;
-    if (s.path) {
-      const r = await api.readFile(s.path);
-      if (r.error && text === undefined) continue; // file gone and nothing unsaved: drop it
-      if (r.view || s.view) {
-        if (!r.view) continue;
-        const d = newDoc({ path: s.path, lang: 'text', mtime: r.mtime });
-        d.view = r.view;
-        d.url = r.url;
-        docs.push(d);
-        continue;
-      }
-      if (!r.error && r.content === undefined) continue;
-      if (!r.error) {
-        const disk = r.content.replace(/\r\n?/g, '\n');
-        if (text === undefined) text = disk;
-        // Only keep the stored "saved" copy if the file hasn't changed since.
-        saved = r.mtime === s.mtime && saved !== undefined ? saved : disk;
-        mtime = r.mtime;
-      }
+  const gone = [], away = [];
+  let front = null, beside = null;
+  const all = [...session.docs, ...(session.away || [])];
+  for (const [i, s] of all.entries()) {
+    let d = null;
+    try {
+      d = await restoreTab(s, gone, away);
+    } catch {
+      if (s.text) d = newDoc({ text: s.text, title: s.path ? basename(s.path) : s.title }); // never lose the words over a tab that won't load
     }
-    const len = (text || '').length;
-    const sel = EditorSelection.single(Math.min(s.anchor || 0, len), Math.min(s.head || 0, len));
-    const d = newDoc({ path: s.path, title: s.title, text: text || '', saved, lang: s.lang, wrap: s.wrap, eol: s.eol, encoding: s.encoding, bom: s.bom, mtime, selection: sel });
-    d.scroll = s.scroll || 0;
-    Object.assign(d, { table: s.table, source: s.source, near: s.near, pinned: s.pinned });
+    if (!d) continue;
     docs.push(d);
+    if (i === session.active) front = d;
+    if (i === session.split) beside = d;
   }
+  awayTabs = away;
+  keepPinnedFirst();
   closedStack = session.closed || [];
-  splitDoc = docs[session.split] || null;
-  activate(docs[session.active] || docs[0] || null);
+  splitDoc = beside;
+  activate(front || docs[0] || null);
   watchOpenFiles();
+  const list = names => (names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '));
+  if (away.length) toast(`Not opened, because the drive isn't connected: ${list(away.map(s => basename(s.path)))}. They'll be back when it is.`);
+  else if (gone.length) toast(`No longer there: ${list(gone.map(basename))}.`);
+  const changed = docs.filter(d => d.changedOnDisk);
+  if (changed.length) toast(changed.length === 1 ? changedNote(changed[0]) : `Changed outside Recto while it was closed: ${list(changed.map(docName))}. Your edits are kept.`);
+}
+
+// One tab from the last session, or null when there's nothing to bring back.
+async function restoreTab(s, gone, away) {
+  let { text, saved, mtime, eol, encoding, bom } = s;
+  // A blank start keeps only work that isn't saved anywhere else.
+  if (settings.startBlank && (text === undefined || (!s.path && !text))) return null;
+  let missing = false, changed = false;
+  if (s.path) {
+    const r = await api.readFile(s.path, { asText: !s.view, encoding: s.picked });
+    if (r.error && text === undefined) { if (r.missing) gone.push(s.path); else away.push(s); return null; }
+    if (s.view) {
+      if (!r.view) return null;
+      return Object.assign(newDoc({ path: s.path, lang: 'text', mtime: r.mtime }), { view: r.view, url: r.url, pinned: s.pinned });
+    }
+    missing = !!r.missing;
+    if (!r.error) {
+      const disk = r.content.replace(/\r\n?/g, '\n');
+      // Another program changed the file while Recto was closed, and there are unsaved edits here too.
+      changed = text !== undefined && r.mtime !== s.mtime && disk !== saved && disk !== text;
+      // Nothing unsaved: take the file as it is now, its encoding and line endings included.
+      if (text === undefined) { text = disk; eol = detectEol(r.content); encoding = r.encoding; bom = r.bom; }
+      // Only keep the stored "saved" copy if the file hasn't changed since.
+      // With a real clash the old copy and time stay too, so saving still notices.
+      if (!changed) { saved = r.mtime === s.mtime && saved !== undefined ? saved : disk; mtime = r.mtime; }
+    }
+  }
+  const len = (text || '').length;
+  const selection = EditorSelection.single(Math.min(s.anchor || 0, len), Math.min(s.head || 0, len));
+  const d = newDoc({ path: s.path, title: s.title, text: text || '', saved, lang: s.lang, wrap: s.wrap, eol, encoding, bom, mtime, selection });
+  d.scroll = s.scroll || 0;
+  return Object.assign(d, { table: s.table, source: s.source, near: s.near, pinned: s.pinned, picked: s.picked, missing, changedOnDisk: changed });
 }
 
 // ---------- status bar ----------
@@ -598,9 +703,10 @@ function renderStatus() {
   });
   left.classList.add('grow');
   if (active.view) { add(active.view === 'pdf' ? 'PDF' : 'Image'); return; }
-  if (isCsv(active)) add(showsViewer(active) ? 'View as text' : 'View as table', { onClick: toggleTable, title: 'Switch between the table and the raw text' });
+  if (isCsv(active) && !active.compare) add(showsViewer(active) ? 'View as text' : 'View as table', { onClick: toggleTable, title: 'Switch between the table and the raw text' });
   if (active.missing) add('Deleted on disk', { cls: 'warn', title: 'Saving will put the file back' });
   if (active.changedOnDisk) add('Changed on disk', { cls: 'warn', onClick: () => reloadFromDisk(active, { force: true }), title: 'Reload from disk' });
+  if (viewerEl.className === 'viewer-table') { add(viewerEl.dataset.size || ''); return; } // no cursor or words to report on in a table
   const sel = st.selection;
   const head = sel.main.head;
   const line = st.doc.lineAt(head);
@@ -611,11 +717,10 @@ function renderStatus() {
     add(lines > 1 ? `${lines} lines, ${n} characters selected` : `${n} selected`);
   }
   add(`Ln ${line.number}, Col ${head - line.from + 1}`, { onClick: () => openGoTo(':'), title: 'Go to line' });
-  // Counting words means reading the whole file on every keystroke, so skip it for big ones.
-  if (PROSE.has(active.lang) && st.doc.length < 1e6) {
-    const body = st.doc.toString();
-    add(`${countWords(body).toLocaleString()} words`);
-    add(`${countChars(body).toLocaleString()} chars`);
+  if (PROSE.has(active.lang) && st.doc.length < 5e6) {
+    const c = counts(active);
+    add(`${c.words.toLocaleString()} words`);
+    add(`${c.chars.toLocaleString()} chars`);
   }
   // The page layout always wraps, so the button only means something in the others.
   if (settings.layout !== 'page') add(active.wrap ? 'Wrap' : 'No wrap', { onClick: toggleWrap, title: 'Word wrap (Alt+Z)' });
@@ -626,13 +731,30 @@ function renderStatus() {
   add(languageLabel(active.lang), { onClick: pickLanguage, title: 'Change language' });
 }
 
+// Counting means reading the whole note, so a long one is counted when you pause, not on every key.
+let countTimer = 0;
+function counts(d) {
+  const doc = textOf(d), has = d.counts;
+  if (has?.doc === doc) return has;
+  if (has && doc.length > 20000) {
+    clearTimeout(countTimer);
+    countTimer = setTimeout(() => { recount(d); if (d === active) { renderStatus(); if (previews(d)) renderPreview(); } }, 400);
+    return has;
+  }
+  return recount(d);
+}
+function recount(d) {
+  const doc = textOf(d), body = doc.toString();
+  return (d.counts = { doc, words: countWords(body), chars: countChars(body) });
+}
+
 let flashTimer = 0;
 function flash(text) {
   const f = $('#flash');
   f.textContent = text;
   f.classList.add('show');
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => f.classList.remove('show'), 1100);
+  flashTimer = setTimeout(() => f.classList.remove('show'), Math.max(1100, text.length * 50)); // longer notes stay long enough to read
 }
 
 let toastTimer = 0;
@@ -641,19 +763,19 @@ function toast(text) {
   t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, Math.max(5000, text.length * 70));
 }
 $('#toast').addEventListener('click', e => { e.currentTarget.hidden = true; });
 
 // ---------- language, indent, line endings ----------
 function setLanguage(key, d = active) {
   d.lang = key;
-  const effects = [language.reconfigure(languageExtension(key)), spelling.reconfigure(spellExt(spells(d)))];
+  const effects = [language.reconfigure(languageSetup(key)), marks.reconfigure(marksExt(hidesMarks(d))), spelling.reconfigure(spellExt(spells(d)))];
   effects.push(gutters.reconfigure(zen ? [] : gutterExt(d)));
   if (d === active) view.dispatch({ effects }); else d.state = d.state.update({ effects }).state;
   if (d === active) $('#editor').classList.toggle('prose', PROSE.has(key));
   renderStatus();
-  if (settings.preview) renderPreview();
+  layoutPreview();
   scheduleSession();
 }
 
@@ -676,18 +798,28 @@ function setEol(eol) {
   markChanged();
 }
 
-const ENCODINGS = { utf8: 'UTF-8', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', cp1252: 'Windows-1252' };
+const ENCODINGS = { utf8: 'UTF-8', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', cp1252: 'Windows-1252', sjis: 'Shift-JIS', eucjp: 'EUC-JP' };
 const encodingLabel = d => (d.encoding === 'utf8' && d.bom ? 'UTF-8 with BOM' : ENCODINGS[d.encoding || 'utf8']);
 
+// Two different wishes: "these letters are garbled, read the file again" and "save it as something else".
 function pickEncoding() {
-  const opts = [['UTF-8', 'utf8', false], ['UTF-8 with BOM', 'utf8', true], ['UTF-16 LE', 'utf16le', true], ['Windows-1252', 'cp1252', false]];
+  const d = active;
+  const save = [['UTF-8', 'utf8', false], ['UTF-8 with BOM', 'utf8', true], ['UTF-16 LE', 'utf16le', true], ['Windows-1252', 'cp1252', false], ['Shift-JIS', 'sjis', false], ['EUC-JP', 'eucjp', false]];
+  const read = [['Japanese (Shift-JIS)', 'sjis'], ['Japanese (EUC-JP)', 'eucjp'], ['Western (Windows-1252)', 'cp1252'], ['UTF-8', 'utf8'], ['UTF-16 LE', 'utf16le'], ['UTF-16 BE', 'utf16be']];
+  const now = label => (label === encodingLabel(d) ? 'current' : '');
   openPalette({
-    placeholder: 'Save with encoding',
-    source: q => rank(opts.map(([label, encoding, bom]) => ({
-      label, detail: label === encodingLabel(active) ? 'current' : '',
-      run: () => { active.encoding = encoding; active.bom = bom; markChanged(); },
-    })), q),
+    placeholder: 'Encoding: read the file again, or save it differently',
+    source: q => rank([
+      ...(d.path ? read.map(([label, encoding]) => ({ label: `Read again as ${label}`, detail: encoding === d.encoding ? 'current' : '', run: () => readAs(d, encoding) })) : []),
+      ...save.map(([label, encoding, bom]) => ({ label: `Save as ${label}`, detail: now(label), run: () => { d.encoding = encoding; d.bom = bom; d.picked = undefined; markChanged(); } })),
+    ], q),
   });
+}
+
+async function readAs(d, encoding) {
+  if (isEdited(d)) return flash('Save or undo your changes first, then read it again');
+  d.picked = encoding;
+  await reloadFromDisk(d, { force: true });
 }
 
 function pickLanguage() {
@@ -753,6 +885,7 @@ function symbols() {
 }
 
 function openGoTo(prefix = '') {
+  if (folderStale) loadFolderFiles().then(refreshPalette);
   const startSel = active && view.state.selection;
   const startScroll = active && view.scrollDOM.scrollTop;
   const startDoc = active;
@@ -822,23 +955,25 @@ const COMMANDS = [
   ['Save', 'Ctrl+S', () => save()],
   ['Save as…', 'Ctrl+Shift+S', () => save(active, { as: true })],
   ['Save all', '', saveAll],
-  ['Close tab', 'Ctrl+W', () => active && closeDoc(active)],
+  ['Close tab', 'Ctrl+W', closeActive],
   ['Pin or unpin tab', '', () => togglePin()],
-  ['Split view: show a tab beside this one', '', splitPicker],
-  ['Split view: close', '', () => setSplit(null)],
+  ['Split view: show a tab beside this one…', '', splitPicker],
+  ['Close split view', '', () => setSplit(null)],
   ['Close other tabs', '', () => closeEach(docs.filter(x => x !== active))],
   ['Close all tabs', '', () => closeEach([...docs])],
   ['Reopen closed tab', 'Ctrl+Shift+T', reopenClosed],
+  ['Closed drafts…', '', openDrafts],
   ['Reload from disk', '', () => active && reloadFromDisk(active, { force: true })],
   ['Show in File Explorer', '', () => active?.path && api.reveal(active.path)],
   ['Copy file path', '', () => active?.path && copyPath(active.path)],
-  ['Find in files…', 'Ctrl+Shift+F', openFindInFiles],
+  ['Find in folder…', 'Ctrl+Shift+F', () => openFindInFiles()],
+  ['Search my notes…', '', () => openFindInFiles({ notes: true })],
   ['Go to line…', 'Ctrl+G', () => openGoTo(':')],
   ['Go to symbol…', 'Ctrl+R', () => openGoTo('@')],
   ['Find', 'Ctrl+F', () => active && openSearchPanel(view)],
   ['Find and replace', 'Ctrl+H', () => active && openSearchPanel(view)],
   ['Toggle sidebar', 'Ctrl+B', () => setSetting('sidebar', !settings.sidebar)],
-  ['Toggle Markdown preview', 'Ctrl+Shift+M', () => setSetting('preview', !settings.preview)],
+  ['Toggle preview', 'Ctrl+Shift+M', togglePreview],
   ['Compare with saved file', '', () => compareSaved()],
   ['Compare with another tab…', '', compareTab],
   ['File history…', '', () => openHistory()],
@@ -856,24 +991,18 @@ const COMMANDS = [
   ['Run setup again…', '', openSetup],
   ['Layout: page', '', () => setLayout('page')],
   ['Layout: classic', '', () => setLayout('classic')],
-  ['Layout: focus', 'Ctrl+K Z', () => setLayout('focus')],
   ['Toggle focus mode', 'F11', toggleZen],
   ['Font: choose the reading font…', '', () => pickFont('font')],
   ['Font: choose the code font…', '', () => pickFont('codeFont')],
   ['Reading font: serif', '', () => setSetting('font', 'serif')],
   ['Reading font: sans', '', () => setSetting('font', 'sans')],
   ['Reading font: mono', '', () => setSetting('font', 'mono')],
-  ['Toggle start with a blank page', '', () => { setSetting('startBlank', !settings.startBlank); flash(settings.startBlank ? 'Starts with a blank page' : 'Starts where you left off'); }],
   ['Check for updates', '', checkForUpdates],
   ['Toggle word wrap', 'Alt+Z', toggleWrap],
   ['Toggle line numbers', '', toggleLineNums],
-  ['Toggle spellcheck', '', () => { setSetting('spellcheck', !settings.spellcheck); flash(settings.spellcheck ? 'Spellcheck on for prose' : 'Spellcheck off'); }],
-  ['Toggle show whitespace', '', () => setSetting('showWhitespace', !settings.showWhitespace)],
-  ['Toggle save when Recto loses focus', '', () => { setSetting('saveOnBlur', !settings.saveOnBlur); flash(settings.saveOnBlur ? 'Saves when you switch away' : "Won't save when you switch away"); }],
-  ['Toggle trim spaces on save', '', () => { setSetting('trimOnSave', !settings.trimOnSave); flash(settings.trimOnSave ? 'Trims on save' : "Won't trim on save"); }],
   ['Theme: light', '', () => setSetting('theme', 'light')],
   ['Theme: dark', '', () => setSetting('theme', 'dark')],
-  ['Theme: match Windows', '', () => setSetting('theme', 'system')],
+  ['Theme: follow Windows', '', () => setSetting('theme', 'system')],
   ['Zoom in', 'Ctrl+=', () => zoom(1)],
   ['Zoom out', 'Ctrl+-', () => zoom(-1)],
   ['Reset zoom', 'Ctrl+0', () => zoom(0)],
@@ -894,26 +1023,28 @@ const COMMANDS = [
   ['UPPERCASE', 'Ctrl+K Ctrl+U', () => text(s => s.toUpperCase())],
   ['lowercase', 'Ctrl+K Ctrl+L', () => text(s => s.toLowerCase())],
   ['Title Case', '', () => text(s => s.toLowerCase().replace(/(^|[\s\-_])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()))],
-  ['Tools: camelCase', '', () => text(s => words(s).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join(''))],
-  ['Tools: snake_case', '', () => text(s => words(s).join('_'))],
-  ['Tools: kebab-case', '', () => text(s => words(s).join('-'))],
-  ['Tools: Trim trailing spaces', '', () => wholeOrSelection(trimmed)],
-  ['Tools: Trim spaces from both ends of lines', '', () => wholeOrSelection(t => t.replace(/^[ \t]+|[ \t]+$/gm, ''))],
-  ['Tools: Format JSON', '', () => json(2)],
-  ['Tools: Minify JSON', '', () => json(0)],
-  ['Tools: Base64 encode', '', () => text(s => btoa(String.fromCharCode(...new TextEncoder().encode(s))))],
-  ['Tools: Base64 decode', '', () => text(s => new TextDecoder().decode(Uint8Array.from(atob(s.trim()), c => c.charCodeAt(0))))],
-  ['Tools: URL encode', '', () => text(encodeURIComponent)],
-  ['Tools: URL decode', '', () => text(decodeURIComponent)],
+  ['camelCase', '', () => text(s => words(s).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join(''))],
+  ['snake_case', '', () => text(s => words(s).join('_'))],
+  ['kebab-case', '', () => text(s => words(s).join('-'))],
+  ['Trim spaces at line ends', '', () => wholeOrSelection(trimmed)],
+  ['Trim spaces at both ends of lines', '', () => wholeOrSelection(t => t.replace(/^[ \t]+|[ \t]+$/gm, ''))],
+  ['Format JSON', '', () => json(2)],
+  ['Minify JSON', '', () => json(0)],
+  ['Base64 encode', '', () => text(s => btoa(String.fromCharCode(...new TextEncoder().encode(s))))],
+  ['Base64 decode', '', () => text(s => new TextDecoder().decode(Uint8Array.from(atob(s.trim()), c => c.charCodeAt(0))))],
+  ['URL encode', '', () => text(encodeURIComponent)],
+  ['URL decode', '', () => text(decodeURIComponent)],
   ['Insert date', '', () => insert(new Date().toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' }))],
   ['Insert date and time', '', () => insert(new Date().toLocaleString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))],
-  ['Tools: Insert UUID', '', () => insert(crypto.randomUUID())],
+  ['Insert UUID', '', () => insert(crypto.randomUUID())],
   ['Settings…', 'Ctrl+,', openPrefs],
   ['Keyboard shortcuts', 'F1', showShortcuts],
 ];
 
 function commandItems(q) {
   const list = COMMANDS.filter(([label]) => label !== 'Split selection into lines').map(([label, key, run]) => ({ label, key, run }));
+  // Every on/off setting is a command too, under the same name it has in Settings.
+  for (const [, rows] of PREFS) for (const [key, label] of rows) list.push({ label, detail: settings[key] ? 'on' : 'off', run: async () => { await togglePref(key); flash(`${label}: ${settings[key] ? 'on' : 'off'}`); } });
   return rank(list, q.trim());
 }
 
@@ -921,9 +1052,29 @@ function openCommands() {
   openPalette({ placeholder: 'Run a command', source: commandItems });
 }
 
-function reopenClosed() {
-  const p = closedStack.pop();
-  if (p) openPath(p);
+async function reopenClosed() {
+  const last = closedStack.pop();
+  if (!last) return flash('No closed tabs to bring back');
+  if (typeof last === 'string') return openPath(last);
+  const draft = (await api.listDrafts()).find(x => x.id === last.draft);
+  if (draft) openDraft(draft); else reopenClosed(); // cleared or over 30 days old: try the one before
+}
+
+function openDraft(draft) {
+  const d = newDoc({ text: draft.text, title: draft.title, lang: draft.lang });
+  docs.push(d);
+  activate(d);
+  api.dropDraft(draft.id);
+  closedStack = closedStack.filter(c => c.draft !== draft.id);
+}
+
+async function openDrafts() {
+  const list = await api.listDrafts();
+  if (!list.length) return flash('No closed drafts. Notes you close without saving are kept here for 30 days');
+  openPalette({
+    placeholder: 'Closed drafts, kept for 30 days',
+    source: q => rank(list.map(x => ({ label: x.title || noteName(x.text.split('\n', 6)) || 'untitled', detail: whenLabel(x.time), run: () => openDraft(x) })), q),
+  });
 }
 
 // ---------- text transforms ----------
@@ -946,11 +1097,17 @@ function text(fn) {
   }
 }
 
+// Shift+Down leaves the cursor at the start of the next line, which isn't one you picked.
+function lastLine(doc, r) {
+  const line = doc.lineAt(r.to);
+  return line.from === r.to && line.number > doc.lineAt(r.from).number ? doc.line(line.number - 1) : line;
+}
+
 function wholeOrSelection(fn) {
   if (!active) return;
   const st = view.state;
   const r = st.selection.main;
-  const [from, to] = r.empty ? [0, st.doc.length] : [st.doc.lineAt(r.from).from, st.doc.lineAt(r.to).to];
+  const [from, to] = r.empty ? [0, st.doc.length] : [st.doc.lineAt(r.from).from, lastLine(st.doc, r).to];
   try {
     const out = fn(st.sliceDoc(from, to));
     view.dispatch({ changes: { from, to, insert: out } });
@@ -959,12 +1116,13 @@ function wholeOrSelection(fn) {
   }
 }
 
+// Works on whole lines. The empty line after the last line break isn't one of them.
 function lines(fn) {
-  wholeOrSelection(s => fn(s.split('\n')).join('\n'));
+  wholeOrSelection(s => (s.endsWith('\n') ? fn(s.slice(0, -1).split('\n')).join('\n') + '\n' : fn(s.split('\n')).join('\n')));
 }
 
 function json(indent) {
-  wholeOrSelection(s => JSON.stringify(JSON.parse(s), null, indent));
+  wholeOrSelection(s => formatJson(s, indent));
   if (indent && active?.lang === 'text') setLanguage('json');
 }
 
@@ -1063,11 +1221,11 @@ function applySettings() {
   api.setTheme({ dark, bg: css.getPropertyValue('--page').trim(), fg: css.getPropertyValue('--text-3').trim() });
   document.documentElement.style.setProperty('--font-size', settings.fontSize + 'px');
   document.body.classList.toggle('with-sidebar', settings.sidebar && !zen);
-  document.body.classList.toggle('with-preview', settings.preview && !zen);
+  document.body.classList.toggle('measure', settings.measure);
   document.body.classList.toggle('zen', zen);
   if (active) view.dispatch({ effects: docEffects(active) });
   renderSidebar();
-  if (settings.preview) renderPreview();
+  layoutPreview();
   renderTools();
   view.requestMeasure();
 }
@@ -1098,7 +1256,11 @@ function toggleLineNums() {
 // ---------- viewer: images, PDFs, CSV tables ----------
 const viewerEl = $('#viewer');
 // file:///C:/My%20Notes/a.png, each folder name encoded, the drive letter left alone.
-const fileUrl = p => 'file:///' + p.replace(/\\/g, '/').split('/').map((s, i) => (i ? encodeURIComponent(s) : s)).join('/');
+// \\server\share\a.png becomes file://server/share/a.png.
+const fileUrl = p => {
+  const parts = p.replace(/\\/g, '/').split('/');
+  return p.startsWith('\\\\') ? 'file:' + parts.map(encodeURIComponent).join('/') : 'file:///' + parts.map((s, i) => (i ? encodeURIComponent(s) : s)).join('/');
+};
 const isCsv = d => !!d && /\.(csv|tsv)$/i.test(d.path || d.title || '');
 const sepFor = d => (/\.tsv$/i.test(d.path || d.title || '') ? '\t' : ',');
 const showsViewer = d => !!d && (!!d.compare || !!d.view || (isCsv(d) && d.table !== false));
@@ -1110,6 +1272,7 @@ function renderViewer() {
   viewerEl.hidden = !on;
   $('#editor').hidden = !d || on;
   $('#editor').classList.toggle('prose', !!d && PROSE.has(d.lang));
+  delete viewerEl.dataset.size;
   merge?.destroy();
   merge = null;
   viewerEl.textContent = '';
@@ -1186,8 +1349,8 @@ function restoreCompare() {
 async function compareSaved(d = active) {
   if (!d || d.view) return;
   if (!d.path) return flash('Save the file first to compare it');
-  const r = await api.readFile(d.path);
-  const text = r.content ?? r.extracted;
+  const r = await api.readFile(d.path, { asText: true, encoding: d.picked });
+  const text = r.content?.replace(/\r\n?/g, '\n');
   if (text == null) return flash(`Couldn't read ${docName(d)} from disk`);
   compareWith(d, { label: 'Saved file ↔ This tab', text, restorable: true });
 }
@@ -1229,10 +1392,19 @@ const TABLE_ROWS = 2000;
 function csvTable(text, sep) {
   const rows = parseCsv(text, sep);
   const table = document.createElement('table');
+  const width = Math.max(0, ...rows.slice(0, TABLE_ROWS).map(r => r.length));
+  const many = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+  viewerEl.dataset.size = `${many(Math.max(0, rows.length - 1), 'row')}, ${many(width, 'column')}`;
+  // A column of numbers lines up on the right, so the digits do too.
+  const numeric = Array.from({ length: width }, (_, i) => {
+    const cells = rows.slice(1, 200).map(r => r[i]?.trim()).filter(Boolean);
+    return cells.length > 0 && cells.every(c => /^[-+(]?[$€£¥]?[\d.,\s]+%?\)?$/.test(c) && /\d/.test(c));
+  });
   rows.slice(0, TABLE_ROWS).forEach((r, i) => {
     const tr = table.insertRow();
-    for (const c of r) {
+    for (const [n, c] of r.entries()) {
       const cell = document.createElement(i ? 'td' : 'th');
+      if (numeric[n]) cell.className = 'num';
       cell.textContent = c;
       tr.append(cell);
     }
@@ -1269,7 +1441,7 @@ const EXPORTS = {
   txt: { label: 'Plain text', name: 'Plain text', ext: 'txt' },
 };
 
-const stemOf = d => docName(d).replace(/\.[^.]+$/, '') || 'untitled';
+const stemOf = d => (d.path || d.title ? docName(d).replace(/\.[^.]+$/, '') : docName(d).replace(/[\\/:*?"<>|…]/g, '').trim()) || 'untitled';
 
 function pageOf(d) {
   return {
@@ -1277,6 +1449,7 @@ function pageOf(d) {
     markdown: d.lang === 'markdown',
     mono: !PROSE.has(d.lang),
     title: stemOf(d),
+    font: readStack(settings.font),
   };
 }
 
@@ -1305,7 +1478,7 @@ async function printDoc(d = active) {
   if (!d) return false;
   if (d.view) { flash('Open this one in another app to print it'); return false; }
   const r = await api.printDoc(docHtml({ ...pageOf(d), base: d.path ? fileUrl(dirname(d.path)) + '/' : '' }));
-  if (!r.ok && r.error !== 'cancelled') toast(`Couldn't print: ${r.error}`);
+  if (!r.ok && !/cancell?ed/i.test(r.error)) toast(`Couldn't print: ${r.error}`);
   return r.ok;
 }
 
@@ -1392,13 +1565,14 @@ const prefsEl = $('#prefs');
 const PREFS = [
   ['Writing', [
     ['wrap', 'Wrap code by default'], ['lineNums', 'Line numbers in code'], ['proseLineNums', 'Line numbers in notes'],
+    ['measure', 'Comfortable line length in notes'], ['quietMarks', 'Hide Markdown marks away from the cursor'],
     ['spellcheck', 'Spellcheck in notes'], ['showWhitespace', 'Show spaces and tabs'], ['startBlank', 'Start with a blank page'],
   ]],
   ['Saving', [
-    ['trimOnSave', 'Trim spaces at line ends on save'], ['saveOnBlur', 'Save when Recto loses focus'], ['history', 'Keep earlier versions'],
+    ['trimOnSave', 'Trim spaces at line ends on save'], ['saveOnBlur', 'Save when Recto loses focus'], ['history', 'Keep earlier versions'], ['keepDrafts', 'Keep closed drafts for 30 days'],
   ]],
   ['Shortcuts', [['quickNote', "Ctrl+Alt+N opens a new note from any app while Recto's open"]]],
-  ['Updates', [['autoUpdate', 'Check for updates when Recto starts']]],
+  ['Online', [['autoUpdate', 'Check for updates when Recto starts'], ['webImages', 'Show pictures from the web in Preview']]],
 ];
 let clearArmed = false;
 let quickNoteOk = true;
@@ -1419,7 +1593,7 @@ async function clearHistory() {
   if (!clearArmed) { clearArmed = true; return renderPrefs(); }
   clearArmed = false;
   await api.historyClear();
-  flash('Earlier versions cleared');
+  flash('Earlier versions and closed drafts cleared');
   renderPrefs();
 }
 
@@ -1464,8 +1638,8 @@ async function renderPrefs() {
     row.className = 'row';
     const used = document.createElement('span');
     used.className = 'used';
-    used.textContent = `Earlier versions use ${sizeLabel(size)}`;
-    const clear = prefButton(clearArmed ? `Click again to clear ${sizeLabel(size)}` : 'Clear earlier versions', 'clear', clearHistory);
+    used.textContent = `Earlier versions and drafts use ${sizeLabel(size)}`;
+    const clear = prefButton(clearArmed ? `Click again to clear ${sizeLabel(size)}` : 'Clear them', 'clear', clearHistory);
     clear.className = 'clear';
     clear.disabled = !size;
     row.append(used, clear);
@@ -1489,7 +1663,12 @@ async function renderPrefs() {
     b.setAttribute('aria-pressed', settings.layout === l);
     layouts.append(b);
   }
+  const word = document.createElement('span');
+  word.className = 'used';
+  word.textContent = 'Layout';
+  layouts.prepend(word);
   look.append(picks, layouts);
+  box.prepend(look); // what people come here for most
   box.querySelector(`[data-id="${focused}"]`)?.focus();
 }
 
@@ -1498,7 +1677,7 @@ async function openPrefs() {
   quickNoteOk = !settings.quickNote || await api.quickNoteStatus();
   await renderPrefs();
   if (!prefsEl.open) prefsEl.showModal();
-  prefsEl.querySelector('button')?.focus();
+  prefsEl.focus(); // the panel, not its first switch: Tab goes there next
 }
 
 prefsEl.addEventListener('click', e => {
@@ -1558,6 +1737,7 @@ async function setFolder(p) {
   folderFiles = null;
   expanded.clear();
   api.saveSettings({ folder: p });
+  api.watchFolder(p);
   if (p) {
     settings.recentFolders = [p, ...settings.recentFolders.filter(x => x.toLowerCase() !== p.toLowerCase())].slice(0, 10);
     api.saveSettings({ recentFolders: settings.recentFolders });
@@ -1571,7 +1751,11 @@ async function setFolder(p) {
 
 async function loadFolderFiles() {
   if (settings.folder) folderFiles = await api.folderFiles(settings.folder);
+  folderStale = false;
 }
+// Files came or went in the folder. The sidebar shows it now; the list behind Go to file waits until it's needed.
+let folderStale = false;
+api.onFolderChanged(() => { folderStale = true; renderSidebar(); });
 
 let sidebarToken = 0;
 async function renderSidebar() {
@@ -1634,49 +1818,105 @@ async function addEntries(parent, dir, depth, token) {
   }
 }
 
-// ---------- markdown preview ----------
+// ---------- preview: the note as a printed page ----------
+const previews = d => !!d && settings.preview && !zen && PROSE.has(d.lang) && !showsViewer(d);
+const previewFrame = previewEl.querySelector('iframe');
 let previewTimer = 0;
 function schedulePreview() {
   clearTimeout(previewTimer);
   previewTimer = setTimeout(renderPreview, 200);
 }
 
+// The pane is only there when there's a page to show. Code gets the whole window back, and the preview returns with the next note.
+function layoutPreview() {
+  const on = previews(active);
+  document.body.classList.toggle('with-preview', on);
+  if (on) renderPreview();
+}
+
+function togglePreview() {
+  if (!settings.preview && active && !(PROSE.has(active.lang) && !showsViewer(active))) return flash('Preview works on notes: Markdown and plain text');
+  setSetting('preview', !settings.preview);
+}
+
 function renderPreview() {
-  const frame = previewEl.querySelector('iframe');
-  if (!active || active.lang !== 'markdown') {
-    frame.srcdoc = `<body style="font:13px system-ui;color:#888;display:grid;place-items:center;height:90vh;margin:0">Preview shows Markdown files.</body>`;
-    return;
-  }
+  if (!previews(active)) return;
+  const d = active;
   const css = getComputedStyle(document.documentElement);
   const v = n => css.getPropertyValue(n).trim();
-  const base = active.path ? 'file:///' + dirname(active.path).replace(/\\/g, '/') + '/' : '';
-  const body = marked.parse(view.state.doc.toString(), { gfm: true, breaks: false });
-  const prev = frame.contentDocument?.scrollingElement;
-  const ratio = prev ? prev.scrollTop / Math.max(1, prev.scrollHeight - prev.clientHeight) : 0;
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"${base ? ` href="${encodeURI(base)}"` : ''}>
+  const base = d.path ? fileUrl(dirname(d.path)) + '/' : '';
+  const text = view.state.doc.toString();
+  const body = text.length > 2e6 ? '<p class="web-picture">This one is too long to preview.</p>' : bodyHtml({ text, markdown: d.lang === 'markdown', web: settings.webImages });
+  const se0 = previewFrame.contentDocument?.scrollingElement;
+  const ratio = se0 ? se0.scrollTop / Math.max(1, se0.scrollHeight - se0.clientHeight) : 0;
+  const words = counts(d).words;
+  previewFrame.srcdoc = `<!doctype html><html lang="${/[\u3040-\u30ff]/.test(text) ? 'ja' : 'en-NZ'}"><head><meta charset="utf-8"><base target="_blank"${base ? ` href="${base}"` : ''}>
 <style>
-  html{background:${v('--page')};color:${v('--text')}}
-  body{font:16px/1.65 "Segoe UI",system-ui,sans-serif;max-width:680px;margin:0 auto;padding:28px 32px 80px}
-  h1,h2,h3{font-weight:600;line-height:1.25;margin:1.6em 0 .5em}body>:first-child{margin-top:0}
-  h1{font-size:1.75em}h2{font-size:1.35em;padding-bottom:.3em;border-bottom:1px solid ${v('--line')}}h3{font-size:1.1em}
-  a{color:${v('--ink')}}p,ul,ol,pre,blockquote,table{margin:0 0 1em}
-  code{font:.88em ${v('--font-mono')};background:${v('--surface-2')};padding:.1em .35em}
-  pre{background:${v('--surface-2')};padding:14px 16px;overflow:auto}pre code{background:none;padding:0}
-  blockquote{margin-left:0;padding-left:16px;border-left:2px solid ${v('--line-strong')};color:${v('--text-2')}}
-  hr{border:0;border-top:1px solid ${v('--line')};margin:2em 0}img{max-width:100%}
-  table{border-collapse:collapse}td,th{border:1px solid ${v('--line')};padding:6px 10px}
+  html{scrollbar-width:thin;scrollbar-color:${v('--line-strong')} transparent;background:${v('--page')};color:${v('--text')};color-scheme:${isDark() ? 'dark' : 'light'}}
+  body{box-sizing:border-box;min-height:100vh;display:flex;flex-direction:column;font:${settings.fontSize + 2}px/1.75 ${readStack(settings.font)};max-width:38em;margin:0 auto;padding:64px 56px 36px}
+  main{flex:1}
+  h1,h2,h3,h4{font-weight:600;line-height:1.3;margin:1.8em 0 .5em;text-wrap:balance}main>:first-child{margin-top:0}
+  h1{font-size:1.8em;font-weight:500;margin-bottom:.9em}h2{font-size:1.3em}h3{font-size:1.1em}h4{font-size:1em}
+  a{color:${v('--ink')};text-underline-offset:3px}p,ul,ol,pre,blockquote,table{margin:0 0 1em}
+  ul,ol{padding-left:1.5em}
+  input[type=checkbox]{appearance:none;width:.8em;height:.8em;border:1px solid ${v('--text-3')};border-radius:3px;cursor:pointer;font:inherit;line-height:.75;text-align:center}
+  input[type=checkbox]:checked{border-color:${v('--ink')}}input[type=checkbox]:checked::after{content:'✓';font-size:.75em;color:${v('--ink')}}
+  input[type=checkbox]:focus-visible,a:focus-visible{outline:2px solid ${v('--ink')};outline-offset:2px}
+  code{font:.85em ${v('--font-mono')};background:${v('--surface-2')};padding:.1em .35em;border-radius:3px}
+  pre{background:${v('--surface-2')};padding:14px 16px;overflow:auto;border-radius:4px}pre code{background:none;padding:0}
+  blockquote{margin-left:0;padding-left:1.2em;border-left:1px solid ${v('--line-strong')};color:${v('--text-2')}}
+  hr{border:0;margin:2.4em auto;width:4em;border-top:1px solid ${v('--line-strong')}}img{max-width:100%}
+  table{border-collapse:collapse}td,th{border-bottom:1px solid ${v('--line')};padding:6px 24px 6px 0;text-align:left;font-variant-numeric:tabular-nums}th{font-weight:600;border-color:${v('--line-strong')}}
+  .web-picture{font:12px ${v('--font-ui')};color:${v('--text-3')};border:1px solid ${v('--line-strong')};border-radius:6px;padding:3px 8px}
+  .folio{margin-top:56px;text-align:right;font-size:.8em;color:${v('--text-3')};font-variant-numeric:oldstyle-nums}
   ::selection{background:${v('--mark-strong')}}
-</style></head><body>${body}</body></html>`;
-  frame.onload = () => {
-    const se = frame.contentDocument?.scrollingElement;
+  ${PAGE}
+</style></head><body><main>${body}</main><footer class="folio">${words.toLocaleString()} ${words === 1 ? 'word' : 'words'}</footer></body></html>`;
+  previewFrame.onload = () => {
+    const page = previewFrame.contentDocument;
+    if (!page) return;
+    const se = page.scrollingElement;
     if (se) se.scrollTop = ratio * (se.scrollHeight - se.clientHeight);
+    const boxes = [...page.querySelectorAll('main li>input[type=checkbox],main li>p>input[type=checkbox]')];
+    boxes.forEach((b, i) => { b.disabled = false; b.addEventListener('click', e => { e.preventDefault(); tickTask(d, i, boxes.length); }); });
+    page.addEventListener('click', e => followLink(e, page, base));
   };
+}
+
+// The page's nth box is the note's nth "[ ]". Flip that one in the text, as an ordinary edit you can undo.
+function tickTask(d, n, total) {
+  if (d !== active) return;
+  const found = [];
+  ensureSyntaxTree(view.state, view.state.doc.length, 2000)?.iterate({ enter: t => { if (t.name === 'TaskMarker') found.push(t.from); } });
+  if (found.length !== total) return flash("Couldn't match that box to the note. Tick it in the text instead");
+  const at = found[n] + 1;
+  view.dispatch({ changes: { from: at, to: at + 1, insert: /\s/.test(view.state.sliceDoc(at, at + 1)) ? 'x' : ' ' }, userEvent: 'input' });
+}
+
+// Web links go to the browser by themselves. Links to a heading, or to another file of yours, are handled here.
+const slug = s => s.toLowerCase().trim().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s+/g, '-');
+function followLink(e, page, base) {
+  const href = e.target.closest?.('a')?.getAttribute('href');
+  if (!href || /^(https?|mailto):/i.test(href)) return;
+  e.preventDefault();
+  if (href[0] === '#') {
+    let want = href.slice(1);
+    try { want = decodeURIComponent(want); } catch {}
+    return [...page.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(h => slug(h.textContent) === slug(want))?.scrollIntoView({ block: 'start' });
+  }
+  if (!base && !/^file:/i.test(href)) return flash('Save this note first, so Recto knows where that link starts from');
+  let u;
+  try { u = new URL(href, base || undefined); } catch { return; }
+  if (u.protocol !== 'file:') return;
+  let p = u.pathname;
+  try { p = decodeURIComponent(p); } catch {}
+  openPath(u.host ? `\\\\${u.host}${p.replace(/\//g, '\\')}` : p.replace(/^\//, '').replace(/\//g, '\\'));
 }
 
 // Keep the preview roughly in step with the editor.
 view.scrollDOM.addEventListener('scroll', () => {
-  if (!settings.preview) return;
-  const se = previewEl.querySelector('iframe').contentDocument?.scrollingElement;
+  if (!previews(active)) return;
+  const se = previewFrame.contentDocument?.scrollingElement;
   const s = view.scrollDOM;
   if (se) se.scrollTop = (s.scrollTop / Math.max(1, s.scrollHeight - s.clientHeight)) * (se.scrollHeight - se.clientHeight);
 }, { passive: true });
@@ -1699,6 +1939,8 @@ function showMenu(x, y, items) {
       if (it.cls) li.className = it.cls;
       // mousedown, not click, and no focus change, so the editor keeps its selection.
       li.addEventListener('mousedown', e => { e.preventDefault(); closeMenu(); it.run(); });
+      li.addEventListener('mousemove', () => pickRow(li));
+      li.choose = () => { closeMenu(); it.run(); };
     }
     menuEl.append(li);
   }
@@ -1707,6 +1949,25 @@ function showMenu(x, y, items) {
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = Math.min(x, innerWidth - r.width - 6) + 'px';
   menuEl.style.top = Math.min(y, innerHeight - r.height - 6) + 'px';
+}
+
+// The arrow keys walk the menu while the focus stays where it was.
+function pickRow(row) {
+  for (const b of menuEl.querySelectorAll('.sel')) b.classList.remove('sel');
+  row?.classList.add('sel');
+  row?.scrollIntoView({ block: 'nearest' });
+}
+function menuKey(e) {
+  const rows = [...menuEl.querySelectorAll('button:not(.muted)')], at = rows.findIndex(r => r.classList.contains('sel'));
+  if (e.key === 'Escape') closeMenu();
+  else if (e.key === 'ArrowDown') pickRow(rows[(at + 1) % rows.length]);
+  else if (e.key === 'ArrowUp') pickRow(rows[at <= 0 ? rows.length - 1 : at - 1]);
+  else if (e.key === 'Home') pickRow(rows[0]);
+  else if (e.key === 'End') pickRow(rows.at(-1));
+  else if (e.key === 'Enter' && at >= 0) rows[at].choose();
+  else { if (!['Shift', 'Control', 'Alt', 'ContextMenu'].includes(e.key)) closeMenu(); return; } // any other key: put the menu away and let it through
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 function closeMenu() {
@@ -1729,6 +1990,13 @@ const ICONS = {
 };
 let toolsKey = '';
 
+// An .svg opens as a picture. This swaps it for its text.
+async function editAsText(d) {
+  await closeDoc(d);
+  closedStack.pop();
+  openPath(d.path, { asText: true });
+}
+
 function exportMenu(btn) {
   if (menuEl.dataset.owner === 'export') return closeMenu();
   const r = btn.getBoundingClientRect();
@@ -1742,19 +2010,20 @@ function exportMenu(btn) {
 
 function renderTools() {
   const d = active;
-  const md = d?.lang === 'markdown';
+  const note = !!d && PROSE.has(d.lang);
   const csv = isCsv(d);
+  const svg = d?.view === 'image' && /\.svg$/i.test(d.path);
   // [icon, label, shortcut, run, on]
-  const tools = !d || d.view ? [] : [
+  const tools = svg ? [['json', 'Edit as text', '', () => editAsText(d)]] : !d || d.view ? [] : [
     ['find', 'Find', 'Ctrl+F', findInTab],
-    md && ['preview', 'Preview', 'Ctrl+Shift+M', () => setSetting('preview', !settings.preview), settings.preview],
+    note && !csv && ['preview', 'Preview', 'Ctrl+Shift+M', togglePreview, settings.preview],
     csv && ['table', 'Table', '', toggleTable, showsViewer(d)],
     csv && ['json', 'To JSON', '', () => convert(csvToJson, 'json')],
-    !md && !csv && ['split', 'Split', '', () => (splitDoc ? setSplit(null) : splitPicker()), !!splitDoc],
+    !note && !csv && ['split', 'Split', '', () => (splitDoc ? setSplit(null) : splitPicker()), !!splitDoc],
     ['export', 'Export', 'Ctrl+Shift+E', null],
   ].filter(Boolean);
   // Only rebuild when the set changes, since the status bar calls this on every keystroke.
-  const key = tools.map(t => t[0] + (t[4] ? '+' : '')).join();
+  const key = tools.map(t => t[1] + (t[4] ? '+' : '')).join();
   if (key === toolsKey) return;
   toolsKey = key;
   toolsEl.textContent = '';
@@ -1774,7 +2043,7 @@ window.addEventListener('blur', closeMenu);
 window.addEventListener('resize', closeMenu);
 // A narrower window can push the active tab out of sight.
 window.addEventListener('resize', () => tabsEl.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
-document.addEventListener('scroll', closeMenu, true);
+document.addEventListener('scroll', e => { if (e.target !== menuEl) closeMenu(); }, true);
 
 // Recto's only trip to the internet: GitHub's release files. Main downloads a newer version by itself.
 async function checkForUpdates() {
@@ -1827,29 +2096,45 @@ function tabMenu(d, x, y) {
 }
 
 // ---------- find in files ----------
-function openFindInFiles() {
+// With a folder open it searches the folder. Without one, or for `notes`, it searches everything you've been writing in:
+// open tabs, recent files and closed drafts.
+function openFindInFiles({ notes = false } = {}) {
   const sel = active && view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
-  const folder = settings.folder;
+  const folder = notes ? null : settings.folder;
   let wait = 0;
   openPalette({
-    placeholder: folder ? `Find in ${basename(folder)}` : 'Find in open files',
+    placeholder: folder ? `Find in ${basename(folder)}` : 'Search your open tabs, recent files and closed drafts',
     value: sel && !sel.includes('\n') ? sel : '',
     source: q => {
       if (q.length < 2) return [{ label: 'Type at least 2 characters', run: () => view.focus() }];
-      if (!folder) return matchItems(searchOpenDocs(q), q);
       // Wait for a short pause in typing before reading files from disk.
       clearTimeout(wait);
       return new Promise(r => { wait = setTimeout(r, 150); })
-        .then(() => api.searchFolder(folder, q))
+        .then(() => (folder ? api.searchFolder(folder, q) : searchNotes(q)))
         .then(hits => hits && matchItems(hits, q));
     },
   });
+}
+
+async function searchNotes(q) {
+  const open = searchOpenDocs(q);
+  const shut = settings.recent.filter(p => !docs.some(d => samePath(d.path, p)));
+  const [files, drafts] = await Promise.all([api.searchFiles(shut, q), api.listDrafts()]);
+  if (!files) return null; // a newer search took over
+  const kept = drafts.flatMap(draft => linesWith(draft.text.split('\n'), q).map(h => ({ ...h, draft })));
+  return [...open, ...files, ...kept].slice(0, 300);
+}
+
+function linesWith(list, q) {
+  const fold = q === q.toLowerCase();
+  return list.map((text, i) => ({ line: i + 1, col: (fold ? text.toLowerCase() : text).indexOf(q), text: text.slice(0, 300) })).filter(h => h.col >= 0);
 }
 
 function searchOpenDocs(q) {
   const fold = q === q.toLowerCase();
   const out = [];
   for (const d of docs) {
+    if (d.view) continue;
     const doc = textOf(d);
     for (let n = 1; n <= doc.lines && out.length < 300; n++) {
       const text = doc.line(n).text;
@@ -1864,14 +2149,16 @@ function matchItems(hits, q) {
   return hits.map(h => {
     const lead = h.text.length - h.text.trimStart().length;
     const at = h.col - lead;
-    const where = h.path ? relativeTo(settings.folder, h.path) : docName(h.doc);
+    const where = h.draft ? `closed draft, ${whenLabel(h.draft.time)}` : h.path ? (settings.folder ? relativeTo(settings.folder, h.path) : basename(h.path)) : docName(h.doc);
     return {
       label: h.text.trim(),
       hits: Array.from({ length: q.length }, (_, i) => at + i),
-      detail: `${where}:${h.line}`,
+      detail: h.draft ? where : `${where}:${h.line}`,
       run: async () => {
-        const d = h.doc && !h.path ? (activate(h.doc), h.doc) : await openPath(h.path);
-        if (!d) return;
+        if (h.draft) openDraft(h.draft);
+        else if (h.doc) activate(h.doc);
+        else if (!(await openPath(h.path))) return;
+        if (showsViewer(active)) { if (active.view) return; toggleTable(); }
         const line = view.state.doc.line(Math.min(h.line, view.state.doc.lines));
         const from = Math.min(line.from + h.col, line.to);
         view.dispatch({ selection: { anchor: from, head: Math.min(from + q.length, line.to) }, effects: EditorView.scrollIntoView(from, { y: 'center' }) });
@@ -1882,21 +2169,24 @@ function matchItems(hits, q) {
 }
 
 // ---------- empty state ----------
+const rowOf = b => { const li = document.createElement('li'); li.append(b); return li; };
+// The last folder is the part that tells two files apart. The whole path is on hover.
+const nearby = p => dirname(p).split('\\').filter(Boolean).at(-1) || '';
 function renderRecent() {
   const box = $('#recent');
   const ul = box.querySelector('ul');
   ul.textContent = '';
   for (const p of settings.recent.slice(0, 6)) {
-    const li = document.createElement('li');
+    const li = document.createElement('button');
     li.title = p;
     const name = document.createElement('span');
     name.textContent = basename(p);
     const dir = document.createElement('span');
     dir.className = 'dir';
-    dir.textContent = dirname(p).replace(/^C:\\Users\\[^\\]+/i, '~');
+    dir.textContent = nearby(p);
     li.append(name, dir);
     li.addEventListener('click', () => openPath(p));
-    ul.append(li);
+    ul.append(rowOf(li));
   }
   box.hidden = !ul.children.length;
 
@@ -1904,16 +2194,16 @@ function renderRecent() {
   const ful = fbox.querySelector('ul');
   ful.textContent = '';
   for (const p of settings.recentFolders.slice(0, 3)) {
-    const li = document.createElement('li');
+    const li = document.createElement('button');
     li.title = p;
     const name = document.createElement('span');
     name.textContent = basename(p);
     const dir = document.createElement('span');
     dir.className = 'dir';
-    dir.textContent = dirname(p).replace(/^C:\\Users\\[^\\]+/i, '~');
+    dir.textContent = nearby(p);
     li.append(name, dir);
     li.addEventListener('click', () => openFolder(p));
-    ful.append(li);
+    ful.append(rowOf(li));
   }
   fbox.hidden = !ful.children.length;
 }
@@ -1938,7 +2228,7 @@ function openRecentFolder() {
 
 // ---------- save when Recto loses focus ----------
 window.addEventListener('blur', () => {
-  if (settings.saveOnBlur) for (const d of docs) if (d.path && isDirty(d)) save(d);
+  if (settings.saveOnBlur) for (const d of docs) if (d.path && isDirty(d) && !d.changedOnDisk && !d.missing) save(d, { quiet: true });
 });
 
 // ---------- shortcuts ----------
@@ -1946,10 +2236,10 @@ function showShortcuts() {
   const list = [
     ['Ctrl+P', 'Go to file ( : line, @ symbol)'], ['Ctrl+Shift+P', 'Commands'], ['Ctrl+N / O / S', 'New, open, save'],
     ['Ctrl+W', 'Close tab'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+Tab', 'Next tab'], ['Ctrl+1–9', 'Jump to tab'],
-    ['Ctrl+F / H', 'Find, replace'], ['Ctrl+Shift+F', 'Find in files'], ['Ctrl+D', 'Select next match'], ['Ctrl+Shift+L', 'Cursor on each line'],
+    ['Ctrl+F / H', 'Find, replace'], ['Ctrl+Shift+F', 'Find in folder, or search your notes'], ['Ctrl+D', 'Select next match'], ['Ctrl+Shift+L', 'Cursor on each line'],
     ['Alt+drag', 'Column select'], ['Ctrl+Shift+D', 'Duplicate line'], ['Ctrl+Shift+K', 'Delete line'],
     ['Ctrl+Shift+↑ ↓', 'Move line'], ['Ctrl+/', 'Toggle comment'], ['Ctrl+J', 'Join lines'], ['Ctrl+L', 'Select line'],
-    ['Ctrl+G / R', 'Go to line, symbol'], ['Ctrl+B / Ctrl+K B', 'Sidebar'], ['Ctrl+B / I', 'Bold, italic (Markdown)'], ['Ctrl+Shift+M', 'Markdown preview'],
+    ['Ctrl+G / R', 'Go to line, symbol'], ['Ctrl+B / Ctrl+K B', 'Sidebar'], ['Ctrl+B / I', 'Bold, italic (Markdown)'], ['Ctrl+Shift+M', 'Preview'],
     ['Ctrl+K Z / F11', 'Focus mode'], ['Ctrl+,', 'Settings'], ['Alt+Z', 'Word wrap'], ['Ctrl+= / - / 0', 'Zoom'], ['Ctrl+Shift+E', 'Export or print'],
   ];
   openPalette({ placeholder: 'Keyboard shortcuts', source: q => rank(list.map(([k, label]) => ({ label, key: k, run: () => view.focus() })), q) });
@@ -2001,7 +2291,7 @@ const chordKeys = {
 
 window.addEventListener('keydown', e => {
   if (paletteOpen() || document.querySelector('dialog[open]')) return;
-  if (!menuEl.hidden) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); } return; }
+  if (!menuEl.hidden) { menuKey(e); if (e.defaultPrevented || ['Shift', 'Control', 'Alt', 'ContextMenu'].includes(e.key)) return; }
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey || e.metaKey;
   if (chord) {
@@ -2015,10 +2305,10 @@ window.addEventListener('keydown', e => {
   let run = null;
   if (ctrl && !e.altKey) {
     if (e.shiftKey) {
-      run = { p: openCommands, f: openFindInFiles, s: () => save(active, { as: true }), t: reopenClosed, e: openExport, m: () => setSetting('preview', !settings.preview), tab: () => cycle(-1) }[k];
+      run = { p: openCommands, f: openFindInFiles, s: () => save(active, { as: true }), t: reopenClosed, e: openExport, m: togglePreview, tab: () => cycle(-1) }[k];
     } else {
       run = {
-        n: newFile, o: openDialog, s: () => save(), w: () => active && closeDoc(active), p: () => openGoTo(),
+        n: newFile, o: openDialog, s: () => save(), w: closeActive, p: () => openGoTo(),
         g: () => openGoTo(':'), r: () => openGoTo('@'),
         b: isMdEditing() ? () => mdMark('**') : () => setSetting('sidebar', !settings.sidebar), i: isMdEditing() && (() => mdMark('*')),
         f: active && findInTab, h: active && findInTab,
@@ -2067,10 +2357,12 @@ function openWelcome() {
   $('#version').textContent = 'v' + st.version;
   applySettings();
   await restoreSession(st.session);
-  for (const p of st.files) await openPath(p);
-  if (settings.folder) loadFolderFiles();
+  restored = true;
+  const files = [...st.files];
+  while (files.length || waiting.length) { const p = files.shift() ?? waiting.shift(); st.opened = true; await openPath(p); }
+  if (settings.folder) { loadFolderFiles(); api.watchFolder(settings.folder); }
   // A blank start opens a fresh page even when unsaved drafts came back, unless a file was opened.
-  if (settings.startBlank && !st.files.length) newFile();
+  if (settings.startBlank && !st.opened) newFile();
   else if (!settings.setupDone && !docs.length) openWelcome();
   else if (!active) activate(null);
   document.body.classList.add('ready');
@@ -2083,5 +2375,5 @@ window.__recto = {
   undo: () => undo(view), settings: () => settings, pickEncoding, openFindInFiles, tabMenu,
   exportAs, printDoc, openExport, convert, csvToJson, jsonToCsv, openThemes, pickTheme, setLayout, toggleZen, toggleTable,
   toggleLineNums, restoreSession, openSetup, checkForUpdates, setSplit, side, setLanguage,
-  compareWith, closeCompare, restoreCompare, compareSaved, compareTab, openHistory, openPrefs, activate,
+  compareWith, closeCompare, readAs, openDrafts, togglePreview, docName, restoreCompare, compareSaved, compareTab, openHistory, openPrefs, activate,
 };

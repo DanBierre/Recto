@@ -77,6 +77,8 @@ function docxText(buf) {
   try { xml = unzip(buf, 'word/document.xml'); } catch { return null; }
   if (!xml) return null;
   const text = xml.toString('utf8')
+    .replace(/<w:(delText|instrText)\b[^>]*>[^<]*<\/w:\1>/g, '') // tracked deletions and field codes aren't part of the words
+    .replace(/<w:rt>(.*?)<\/w:rt>\s*<w:rubyBase>(.*?)<\/w:rubyBase>/gs, '$2《$1》') // furigana
     .replace(/<w:tab\/>/g, '\t')
     .replace(/<w:br\b[^>]*\/>/g, '\n')
     .replace(/<\/w:p>/g, '\n')
