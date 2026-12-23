@@ -97,7 +97,7 @@ function createWindow() {
 
   // Keep links in Markdown previews out of the app window.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -224,8 +224,8 @@ nativeTheme.on('updated', () => win?.webContents.send('system-theme', nativeThem
 // ---------- files ----------
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
 
-// `asText` opens a picture that's really text (an .svg you're editing) as text. `encoding` is one the person picked.
-function readFile(p, { asText = false, encoding } = {}) {
+// `asText` opens a picture that's really text (an .svg you're editing) as text. `encoding` is the one to expect (see decode).
+function readFile(p, { asText = false, encoding, exact } = {}) {
   try {
     const host = /^[\\/]{2}([^\\/]+)/.exec(p);
     if (host) servers.add(host[1].toLowerCase());
@@ -239,7 +239,7 @@ function readFile(p, { asText = false, encoding } = {}) {
       const text = docxText(fs.readFileSync(p));
       return text == null ? { path: p, error: "Couldn't read the text in that Word file." } : { path: p, extracted: text, mtime: st.mtimeMs };
     }
-    const r = decode(fs.readFileSync(p), encoding);
+    const r = decode(fs.readFileSync(p), encoding, exact);
     if (r.binary) return { path: p, error: "That looks like a binary file, so Recto won't open it." };
     return { path: p, ...r, mtime: st.mtimeMs };
   } catch (err) {

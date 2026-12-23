@@ -246,7 +246,7 @@ function renderTabs() {
 }
 
 // The ⌄ button lists every tab, shown only once the strip overflows.
-function updateTabList() { tabListBtn.hidden = tabsEl.scrollWidth <= tabsEl.clientWidth; }
+function updateTabList() { tabsEl.classList.toggle('more', !(tabListBtn.hidden = tabsEl.scrollWidth <= tabsEl.clientWidth)); }
 new ResizeObserver(updateTabList).observe(tabsEl);
 tabListBtn.addEventListener('click', () => {
   if (menuEl.dataset.owner === 'tablist' && !menuEl.hidden) return closeMenu();
@@ -300,10 +300,10 @@ const askUnsaved = d => (d.missing
   ? ask('Save * again?', docName(d), 'It was deleted outside Recto, so this tab is the last copy.', 'Save', "Don't save")
   : ask('Save changes to *?', docName(d), settings.keepDrafts ? "If you don't, Ctrl+Shift+T brings it back for the next 30 days." : "Your changes are lost if you don't save them.", 'Save', "Don't save"));
 
-async function closeDoc(d, { ask = true } = {}) {
+async function closeDoc(d, { ask: asking = true } = {}) {
   if (d.closing) return false; // a second Ctrl+W while the first is still asking or saving
   let draft = null;
-  if (ask && isDirty(d)) {
+  if (asking && isDirty(d)) {
     d.closing = true;
     try {
       activate(d);
@@ -311,7 +311,12 @@ async function closeDoc(d, { ask = true } = {}) {
       if (r === 2) return false;
       if (r === 0 && !(await save(d))) return false;
       if (r === 0 && isDirty(d)) return false; // you typed more while it was saving
-      if (r === 1 && settings.keepDrafts) draft = await api.keepDraft({ title: d.path ? basename(d.path) : d.title, lang: d.lang, text: textOf(d).toString() });
+      if (r === 1 && settings.keepDrafts) {
+        const text = textOf(d).toString();
+        draft = await api.keepDraft({ title: d.path ? basename(d.path) : d.title, lang: d.lang, text });
+        // Promised for 30 days, but too long to keep or the disk said no: ask again rather than drop it.
+        if (!draft && text.trim() && (await ask('Close * for good?', docName(d), "Recto couldn't keep a copy of this one, so its unsaved words would be lost.", 'Keep it open', 'Close it')) !== 1) return false;
+      }
     } finally { d.closing = false; }
   }
   const i = docs.indexOf(d);
@@ -376,6 +381,7 @@ async function openPath(p, { focus = true, line, asText = false } = {}) {
     await new Promise(done => setTimeout(done, 60));
   }
   if (already()) return active; // opened twice in a hurry: the other one got here first
+  awayTabs = awayTabs.filter(s => !samePath(s.path, p)); // its drive is back, and here it is
   let d;
   if (r.view) {
     // Images and PDFs are shown, not edited.
@@ -390,7 +396,7 @@ async function openPath(p, { focus = true, line, asText = false } = {}) {
     flash('Text from the Word file. Save it wherever you like');
   } else {
     d = newDoc({ path: p, text: r.content.replace(/\r\n?/g, '\n'), eol: detectEol(r.content), encoding: r.encoding, bom: r.bom, mtime: r.mtime });
-    if (mixedEol(r.content)) toast(`${basename(p)} mixes Windows and Unix line endings. Recto will save it as ${d.eol === '\r\n' ? 'Windows (CRLF)' : 'Unix (LF)'} throughout.`);
+    if (mixedEol(r.content)) toast(`${basename(p)} has mixed or old Mac line endings. Recto will save it as ${d.eol === '\r\n' ? 'Windows (CRLF)' : 'Unix (LF)'} throughout.`);
   }
   // Like Sublime: an empty untitled tab gets replaced by the file you open.
   const blank = isBlankUntitled(active) && docs.length ? active : null;
@@ -441,7 +447,7 @@ async function save(d = active, { as = false, quiet = false, force = false } = {
   }
   // Saving over a file that's open in another tab: that tab would be left showing the old text.
   const other = docs.find(x => x !== d && samePath(x.path, p));
-  if (other && isEdited(other)) { toast(`${basename(p)} is open in another tab with unsaved changes. Save or close that one first.`); return false; }
+  if (other && isDirty(other)) { toast(`${basename(p)} is open in another tab with unsaved changes. Save or close that one first.`); return false; }
   if (trims(d, p) && d === active) {
     // Trim trailing spaces, but leave the line the cursor sits on alone so typing isn't disturbed.
     const cur = view.state.doc.lineAt(view.state.selection.main.head).number;
@@ -462,6 +468,7 @@ async function save(d = active, { as = false, quiet = false, force = false } = {
   if (r.encoding !== d.encoding) toast(`Some characters don't fit ${ENCODINGS[d.encoding]}, so ${docName(d)} was saved as UTF-8.`);
   d.encoding = r.encoding;
   d.bom = r.bom;
+  d.picked = r.encoding === 'utf8' ? undefined : r.encoding; // so the next read doesn't have to guess
   const renamed = p !== d.path;
   d.path = p;
   d.mtime = r.mtime;
@@ -483,11 +490,13 @@ async function save(d = active, { as = false, quiet = false, force = false } = {
   return true;
 }
 
+const sameAsSaved = (d, content) => content !== undefined && Text.of(content.split(/\r\n?|\n/)).eq(d.saved);
+
 // The file changed on disk since Recto last read it, and you're about to save over that.
 async function settleConflict(d, { quiet }) {
   const r = await api.readFile(d.path, { asText: true, encoding: d.picked });
   // Only the time moved on (a sync or a virus scan touched it). The words are the ones we know, so carry on.
-  if (r.content !== undefined && Text.of(r.content.split(/\r\n?|\n/)).eq(d.saved)) return save(d, { quiet, force: true });
+  if (sameAsSaved(d, r.content)) return save(d, { quiet, force: true });
   const known = d.changedOnDisk;
   d.changedOnDisk = true;
   renderTabs();
@@ -503,9 +512,9 @@ async function saveAll() {
   for (const d of docs) if (isDirty(d) && d.path) await save(d);
 }
 
-async function reloadFromDisk(d, { force = false } = {}) {
+async function reloadFromDisk(d, { force = false, exact = false } = {}) {
   if (!d.path) return;
-  const r = await api.readFile(d.path, { asText: !d.view, encoding: d.picked });
+  const r = await api.readFile(d.path, { asText: !d.view, encoding: d.picked, exact });
   if (r.missing) {
     if (!d.missing) {
       d.missing = true;
@@ -521,6 +530,11 @@ async function reloadFromDisk(d, { force = false } = {}) {
   if (d.view) { d.mtime = r.mtime; if (d === active) renderViewer(); return; }
   if (r.content === undefined) return;
   if (isEdited(d) && !force) {
+    if (sameAsSaved(d, r.content)) { // only its time moved, or it was changed and put back
+      d.mtime = r.mtime;
+      if (d.changedOnDisk) { d.changedOnDisk = false; renderTabs(); renderStatus(); }
+      return;
+    }
     d.changedOnDisk = true;
     renderTabs();
     renderStatus();
@@ -719,7 +733,7 @@ function renderStatus() {
   add(`Ln ${line.number}, Col ${head - line.from + 1}`, { onClick: () => openGoTo(':'), title: 'Go to line' });
   if (PROSE.has(active.lang) && st.doc.length < 5e6) {
     const c = counts(active);
-    add(`${c.words.toLocaleString()} words`);
+    if (!previews(active)) add(`${c.words.toLocaleString()} words`); // the page has it at its foot
     add(`${c.chars.toLocaleString()} chars`);
   }
   // The page layout always wraps, so the button only means something in the others.
@@ -811,7 +825,7 @@ function pickEncoding() {
     placeholder: 'Encoding: read the file again, or save it differently',
     source: q => rank([
       ...(d.path ? read.map(([label, encoding]) => ({ label: `Read again as ${label}`, detail: encoding === d.encoding ? 'current' : '', run: () => readAs(d, encoding) })) : []),
-      ...save.map(([label, encoding, bom]) => ({ label: `Save as ${label}`, detail: now(label), run: () => { d.encoding = encoding; d.bom = bom; d.picked = undefined; markChanged(); } })),
+      ...save.map(([label, encoding, bom]) => ({ label: `Save as ${label}`, detail: now(label), run: () => { d.encoding = encoding; d.bom = bom; markChanged(); } })),
     ], q),
   });
 }
@@ -819,7 +833,7 @@ function pickEncoding() {
 async function readAs(d, encoding) {
   if (isEdited(d)) return flash('Save or undo your changes first, then read it again');
   d.picked = encoding;
-  await reloadFromDisk(d, { force: true });
+  await reloadFromDisk(d, { force: true, exact: true });
 }
 
 function pickLanguage() {
@@ -1664,7 +1678,7 @@ async function renderPrefs() {
     layouts.append(b);
   }
   const word = document.createElement('span');
-  word.className = 'used';
+  word.className = 'word';
   word.textContent = 'Layout';
   layouts.prepend(word);
   look.append(picks, layouts);
@@ -1832,6 +1846,7 @@ function layoutPreview() {
   const on = previews(active);
   document.body.classList.toggle('with-preview', on);
   if (on) renderPreview();
+  renderStatus(); // the word count moves to the page's foot, and back
 }
 
 function togglePreview() {
@@ -1852,7 +1867,7 @@ function renderPreview() {
   const words = counts(d).words;
   previewFrame.srcdoc = `<!doctype html><html lang="${/[\u3040-\u30ff]/.test(text) ? 'ja' : 'en-NZ'}"><head><meta charset="utf-8"><base target="_blank"${base ? ` href="${base}"` : ''}>
 <style>
-  html{scrollbar-width:thin;scrollbar-color:${v('--line-strong')} transparent;background:${v('--page')};color:${v('--text')};color-scheme:${isDark() ? 'dark' : 'light'}}
+  html{scrollbar-width:thin;scrollbar-color:${v('--line-strong')} transparent;background:${v('--surface')};color:${v('--text')};color-scheme:${isDark() ? 'dark' : 'light'}}
   body{box-sizing:border-box;min-height:100vh;display:flex;flex-direction:column;font:${settings.fontSize + 2}px/1.75 ${readStack(settings.font)};max-width:38em;margin:0 auto;padding:64px 56px 36px}
   main{flex:1}
   h1,h2,h3,h4{font-weight:600;line-height:1.3;margin:1.8em 0 .5em;text-wrap:balance}main>:first-child{margin-top:0}
@@ -1877,7 +1892,7 @@ function renderPreview() {
     if (!page) return;
     const se = page.scrollingElement;
     if (se) se.scrollTop = ratio * (se.scrollHeight - se.clientHeight);
-    const boxes = [...page.querySelectorAll('main li>input[type=checkbox],main li>p>input[type=checkbox]')];
+    const boxes = [...page.querySelectorAll('input.task')];
     boxes.forEach((b, i) => { b.disabled = false; b.addEventListener('click', e => { e.preventDefault(); tickTask(d, i, boxes.length); }); });
     page.addEventListener('click', e => followLink(e, page, base));
   };
@@ -1887,7 +1902,8 @@ function renderPreview() {
 function tickTask(d, n, total) {
   if (d !== active) return;
   const found = [];
-  ensureSyntaxTree(view.state, view.state.doc.length, 2000)?.iterate({ enter: t => { if (t.name === 'TaskMarker') found.push(t.from); } });
+  ensureSyntaxTree(view.state, view.state.doc.length, 2000)?.iterate({ enter: t => { // An empty task isn't one yet, so the page has no box for it.
+    if (t.name === 'TaskMarker' && view.state.sliceDoc(t.to, view.state.doc.lineAt(t.to).to).trim()) found.push(t.from); } });
   if (found.length !== total) return flash("Couldn't match that box to the note. Tick it in the text instead");
   const at = found[n] + 1;
   view.dispatch({ changes: { from: at, to: at + 1, insert: /\s/.test(view.state.sliceDoc(at, at + 1)) ? 'x' : ' ' }, userEvent: 'input' });
@@ -1909,7 +1925,7 @@ function followLink(e, page, base) {
   try { u = new URL(href, base || undefined); } catch { return; }
   if (u.protocol !== 'file:') return;
   let p = u.pathname;
-  try { p = decodeURIComponent(p); } catch {}
+  p = p.replace(/(?:%[0-9a-f]{2})+/gi, s => { try { return decodeURIComponent(s); } catch { return s; } }); // a bare % in a name is just a %
   openPath(u.host ? `\\\\${u.host}${p.replace(/\//g, '\\')}` : p.replace(/^\//, '').replace(/\//g, '\\'));
 }
 

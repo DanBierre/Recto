@@ -2,7 +2,8 @@
 import { SearchQuery, setSearchQuery, getSearchQuery, findNext, findPrevious, replaceNext, replaceAll, closeSearchPanel } from '@codemirror/search';
 import { runScopeHandlers } from '@codemirror/view';
 
-const MOST = 5000; // counting stops here, so one letter in a huge log doesn't hold up typing
+const SLICE = 500000;
+const MOST = 10000; // 5,000 matches, two ends each: // counting stops here, so one letter in a huge log doesn't hold up typing
 
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -38,21 +39,35 @@ export function findPanel(view) {
     if (!next.eq(query)) { query = next; view.dispatch({ effects: setSearchQuery.of(next) }); }
     recount();
   }
+  // A big file is counted a slice at a time, so typing and moving about never wait for it.
+  // ponytail: a regex match that runs across two slices isn't counted. Only files over SLICE have more than one.
+  let found = [], counted = true, round = 0;
   function recount() {
     clearTimeout(timer);
-    const bad = !!query.search && !query.valid;
-    let total = 0, at = 0;
-    if (query.valid) {
-      const { from, to } = view.state.selection.main;
-      const cursor = query.getCursor(view.state);
-      for (let m = cursor.next(); !m.done && total < MOST; m = cursor.next()) {
-        total++;
-        if (m.value.from === from && m.value.to === to) at = total;
-      }
-    }
-    count.textContent = !query.search ? '' : bad ? 'Not a working pattern' : !total ? 'No matches'
-      : `${at ? `${at} of ` : ''}${total.toLocaleString()}${total === MOST ? '+' : ''}${at ? '' : total === 1 ? ' match' : ' matches'}`;
-    find.classList.toggle('none', bad || (!!query.search && !total));
+    found = [];
+    counted = !query.valid;
+    const mine = ++round, { state } = view;
+    let at = 0;
+    const slice = () => {
+      if (mine !== round) return;
+      const to = at + SLICE >= state.doc.length ? state.doc.length : state.doc.lineAt(at + SLICE).to;
+      const cursor = query.getCursor(state, at, to);
+      for (let m = cursor.next(); !m.done && found.length < MOST; m = cursor.next()) found.push(m.value.from, m.value.to);
+      at = to + 1;
+      counted = at > state.doc.length || found.length >= MOST;
+      label();
+      if (!counted) timer = setTimeout(slice);
+    };
+    if (counted) label(); else slice();
+  }
+  function label() {
+    const bad = !!query.search && !query.valid, total = found.length / 2;
+    const { from, to } = view.state.selection.main;
+    let at = 0;
+    for (let i = 0; i < found.length && !at; i += 2) if (found[i] === from && found[i + 1] === to) at = i / 2 + 1;
+    count.textContent = !query.search ? '' : bad ? 'Not a working pattern' : !total ? (counted ? 'No matches' : 'Searching…')
+      : `${at ? `${at} of ` : ''}${total.toLocaleString()}${!counted || found.length >= MOST ? '+' : ''}${at ? '' : total === 1 ? ' match' : ' matches'}`;
+    find.classList.toggle('none', bad || (!!query.search && counted && !total));
   }
   const show = () => {
     if (find.value !== query.search) find.value = query.search;
@@ -86,9 +101,9 @@ export function findPanel(view) {
     mount: () => find.select(),
     update(u) {
       for (const tr of u.transactions) for (const e of tr.effects) if (e.is(setSearchQuery) && !e.value.eq(query)) { query = e.value; show(); }
-      if (u.selectionSet && !u.docChanged) recount();
-      if (u.docChanged) { clearTimeout(timer); timer = setTimeout(recount, 200); }
+      if (u.selectionSet && !u.docChanged) label();
+      if (u.docChanged) { round++; clearTimeout(timer); timer = setTimeout(recount, 200); }
     },
-    destroy: () => clearTimeout(timer),
+    destroy: () => { round++; clearTimeout(timer); },
   };
 }

@@ -236,6 +236,7 @@ kbd { font: 11px var(--font-mono); color: var(--text-3); }
   scrollbar-width: none;
 }
 #tabs::-webkit-scrollbar { display: none; }
+#tabs.more { mask-image: linear-gradient(to left, transparent, #000 32px); }
 #tablist {
   flex: none;
   align-self: center;
@@ -478,7 +479,7 @@ body.with-preview #preview { border-left: 1px solid var(--line); }
   font: 14px var(--font-ui);
 }
 #palette input::placeholder { color: var(--text-3); }
-#prefs .segment .used { flex: none; margin-right: 4px; }
+#prefs .segment .word { color: var(--text-2); flex: none; margin-right: 4px; }
 #palette ul { list-style: none; margin: 0; padding: 4px 0; max-height: min(420px, 60vh); overflow-y: auto; }
 #palette li {
   display: flex;
@@ -531,8 +532,8 @@ body.with-preview #preview { border-left: 1px solid var(--line); }
 }
 
 /* ---------- find bar ---------- */
-.cm-panel.cm-search { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 48px 10px 16px; }
-.cm-panel.cm-search :is(button, input) { margin: 0; }
+#editor .cm-panel.cm-search { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 48px 10px 16px; }
+#editor .cm-panel.cm-search :is(button, input) { margin: 0; }
 .cm-search .group { display: flex; align-items: center; gap: 6px; }
 .cm-search .field {
   width: 200px; height: 24px; padding: 0 8px;
@@ -581,7 +582,7 @@ body.layout-page .cm-content {
   border: 1px solid var(--line);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.05);
 }
-body.layout-page .cm-activeLine { background: transparent; }
+body.layout-page .cm-activeLine, body.measure #editor.prose .cm-activeLine { background: transparent; }
 
 /* ---------- viewer: images, PDFs, CSV tables ---------- */
 #viewer:not([hidden]) { height: 100%; overflow: auto; }
@@ -678,7 +679,7 @@ body.layout-page .cm-activeLine { background: transparent; }
 
 /* ---------- settings panel ---------- */
 #prefs {
-  padding: 22px 24px 20px;
+  padding: 22px 24px 0;
   width: min(520px, 92vw);
   max-height: 86vh;
   background: var(--surface);
@@ -712,7 +713,8 @@ body.layout-page .cm-activeLine { background: transparent; }
 #prefs .warn { margin: 2px 0 6px; color: var(--danger); font-size: 12px; }
 #prefs .row button:disabled { opacity: .45; cursor: default; }
 #prefs .segment button[aria-pressed='true'] { border-color: var(--ink); color: var(--text); }
-#prefs footer { display: flex; justify-content: flex-end; margin-top: 12px; }
+/* Stays put while the list scrolls behind it, so a short window still shows there's more. */
+#prefs footer { position: sticky; bottom: 0; display: flex; justify-content: flex-end; margin: 12px -24px 0; padding: 10px 24px 12px; background: var(--surface); border-top: 1px solid var(--line); }
 #prefs .hint { color: var(--text-3); font-size: 12px; }
 
 /* ---------- closing a tab with unsaved changes ---------- */

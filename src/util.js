@@ -6,9 +6,9 @@ export function detectEol(text) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-// True when a file has more than one kind of line ending: CRLF, LF or the lone CR of old Macs and progress bars.
+// True when saving would change the line endings: a mix of CRLF and LF, or any lone CR (old Macs and progress bars).
 export function mixedEol(text) {
-  return /\r\n/.test(text) + /(?<!\r)\n/.test(text) + /\r(?!\n)/.test(text) > 1;
+  return /\r(?!\n)/.test(text) || (/\r\n/.test(text) && /(?<!\r)\n/.test(text));
 }
 
 export function basename(p) {
@@ -33,7 +33,11 @@ export function fuzzy(query, text) {
   const q = query.toLowerCase();
   const t = text.toLowerCase();
   const nameStart = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/')) + 1;
-  let score = 0, ti = 0, prev = -2;
+  // Typed as is somewhere? Start there, in the file name or at a word's start if it can, so the lit-up letters are the word you meant.
+  const whole = [];
+  for (let i = t.indexOf(q); i >= 0; i = t.indexOf(q, i + 1)) whole.push(i);
+  const best = whole.find(i => i >= nameStart && (i === nameStart || /[\\/_\-. ]/.test(t[i - 1]))) ?? whole.find(i => i >= nameStart) ?? whole[0] ?? 0;
+  let score = 0, ti = best, prev = -2;
   const hits = [];
   for (const ch of q) {
     if (ch === ' ') continue;

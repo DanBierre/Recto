@@ -26,17 +26,28 @@ function bareUtf16(buf) {
 }
 
 // Is this really Japanese, or Western text whose accents and curly quotes happen to pair up into kanji?
-// Real Japanese has kana in it, or at the very least kanji in runs. Curly quotes make lone kanji between letters.
+// Real Japanese has kana in it, or at the very least an everyday kanji. French accents only ever pair up into rare
+// ones, and curly quotes make lone kanji stuck to a letter.
 function looksJapanese(text) {
   const other = text.match(/[^\x00-\x7f]/g);
   if (!other) return false;
   const kana = text.match(/[\u3041-\u3096\u30a1-\u30fa]/g)?.length || 0;
   if (kana >= other.length * 0.1) return true;
-  return text.match(/[^\x00-\x7f]+/g).every(run => run.length > 1 && /^[\u3000-\u303f\u4e00-\u9fff]+$/.test(run));
+  if (!other.every(c => /[\u3000-\u303f\u4e00-\u9fff\uff01-\uff5e\uffe5]/.test(c)) || !other.some(everyday)) return false;
+  return !/[a-z][^\x00-\x7f]+[a-z]|[a-z][^\x00-\x7f](?![^\x00-\x7f])|(?<![^\x00-\x7f])[^\x00-\x7f][a-z]/i.test(text);
 }
+// The standard's first level: about 3,000 kanji in daily use.
+const everyday = c => { const lead = table('sjis').get(c)?.[0]; return lead >= 0x88 && lead <= 0x97; };
 
-// Returns { content, encoding, bom } or { binary: true }. `as` reads it in the encoding the person picked.
-function decode(buf, as) {
+// Returns { content, encoding, bom } or { binary: true }. `as` is the encoding this file was last read or saved in:
+// it settles anything a guess could get wrong, but gives way when the file has clearly become UTF-8 since.
+// With `exact`, the person just picked it, so it's used whatever the bytes say.
+function decode(buf, as, exact = false) {
+  if (as && !exact) {
+    const now = buf[0] === 0xff || buf[0] === 0xfe ? '' : buf.includes(0) ? null : strict(buf, 'utf-8');
+    if (utf8Bom(buf) || (now && /[^\0-\x7f]/.test(now))) as = undefined;
+    else if ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)) as = undefined;
+  }
   if (as === 'utf16le' || as === 'utf16be') {
     const text = (as === 'utf16le' ? buf : swapped(buf)).toString('utf16le');
     return { content: text.replace(/^\ufeff/, ''), encoding: as, bom: text[0] === '\ufeff' };

@@ -38,6 +38,8 @@ const marked = new Marked({
     html: ({ text }) => escapeUnknown(text),
     // Slanting kanji and kana looks broken. Japanese marks emphasis with a dot beside each character.
     em({ tokens, text }) { return `<em${/[\u3040-\u30ff\u4e00-\u9fff]/.test(text) ? ' class="ja"' : ''}>${this.parser.parseInline(tokens)}</em>`; },
+    // Marked, so Preview can tell the note's own tick boxes from any typed as HTML.
+    checkbox({ checked }) { return `<input class="task" type="checkbox" disabled${checked ? ' checked' : ''}> `; },
     image({ href, text }) {
       if (webPictures || !remote(href)) return false; // marked's own <img>
       let host = href;
@@ -60,7 +62,7 @@ export const bodyHtml = ({ text, markdown = false, mono = false, web }) => (mark
 // The bits a page needs wherever it's shown: on paper, in a browser or in the preview.
 export const PAGE = `
 em.ja{font-style:normal;text-emphasis:filled sesame}
-rt{font-size:.5em;font-style:normal}
+rt{font-size:.5em;font-style:normal;position:relative;top:-.3em}
 li:has(>input[type=checkbox]),li:has(>p>input[type=checkbox]){list-style:none}
 li>input[type=checkbox],li>p>input[type=checkbox]{margin:0 .5em 0 -1.4em;vertical-align:-.08em}
 .plain{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}`;
@@ -301,7 +303,15 @@ export function jsonToCsv(text, sep = ',') {
 // stays exactly as it was written. JSON.parse runs first, for its error message.
 export function formatJson(text, indent) {
   JSON.parse(text);
-  const parts = text.match(/"(?:[^"\\]|\\.)*"|[{}[\],:]|[^\s{}[\],:"]+/g) || [];
+  const parts = [];
+  const plain = /[{}[\],:]|[^\s{}[\],:"]+|"/g;
+  for (let m; (m = plain.exec(text));) {
+    if (m[0] !== '"') { parts.push(m[0]); continue; }
+    let end = m.index + 1; // strings are walked, not matched: one pattern can't hold several MB of picture data
+    while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+    parts.push(text.slice(m.index, ++end));
+    plain.lastIndex = end;
+  }
   let out = '', depth = 0;
   const line = () => (indent ? '\n' + ' '.repeat(indent * depth) : '');
   parts.forEach((p, i) => {
