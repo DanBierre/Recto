@@ -93,10 +93,11 @@ function renderSplit() {
   sideEl.hidden = !on;
   if (!on) return;
   sideEl.querySelector('span').textContent = `${docName(splitDoc)} (read only)`;
+  sideEl.classList.toggle('prose', PROSE.has(splitDoc.lang));
   const text = textOf(splitDoc);
   if (side.dom.dataset.doc !== String(splitDoc.id)) {
     side.dom.dataset.doc = splitDoc.id;
-    side.setState(EditorState.create({ doc: text, extensions: referenceExtensions({ lang: splitDoc.lang, wrap: splitDoc.wrap || settings.layout === 'page' }) }));
+    side.setState(EditorState.create({ doc: text, extensions: referenceExtensions({ lang: splitDoc.lang, wrap: splitDoc.wrap || settings.layout === 'page', quiet: hidesMarks(splitDoc) }) }));
   } else if (!side.state.doc.eq(text)) {
     side.dispatch({ changes: { from: 0, to: side.state.doc.length, insert: text } });
   }

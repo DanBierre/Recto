@@ -183,9 +183,9 @@ export function extensions({ lang, wrap, lineNums, indent, spell, ws, quiet, onU
 export { EditorState, EditorView, EditorSelection };
 
 // A read-only copy of a tab for the split pane.
-export function referenceExtensions({ lang, wrap }) {
+export function referenceExtensions({ lang, wrap, quiet = false }) {
   return [
     EditorState.readOnly.of(true), syntaxHighlighting(highlight), language.of(languageExtension(lang)),
-    wrap ? EditorView.lineWrapping : [], look, scrollPastEnd(),
+    wrap ? EditorView.lineWrapping : [], look, scrollPastEnd(), marksExt(quiet),
   ];
 }

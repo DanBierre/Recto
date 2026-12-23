@@ -563,8 +563,8 @@ body.zen .cm-content { max-width: 760px; margin: 0 auto; padding-top: 48px; }
 body.zen .cm-activeLine { background: transparent; }
 
 /* ---------- reading font for prose ---------- */
-#editor.prose .cm-scroller { font-family: var(--font-read); }
-#editor.prose .cm-content { line-height: 1.7; }
+:is(#editor, #side).prose .cm-scroller { font-family: var(--font-read); }
+:is(#editor, #side).prose .cm-content { line-height: 1.7; }
 /* About 80 letters or 40 kanji a line, centred. With line numbers on, the text stays beside them. */
 body.measure:not(.layout-page) #editor.prose .cm-content.cm-lineWrapping { flex: 1 1 auto; max-width: calc(40em + 46px); margin: 0 auto; }
 body.measure:not(.layout-page) #editor.prose .cm-scroller:has(> .cm-gutters) .cm-content { margin: 0; }
@@ -816,7 +816,7 @@ body.layout-page .cm-activeLine, body.measure #editor.prose .cm-activeLine { bac
 @media (max-width: 560px) { #setup .note { font-size: 19px; } #setup .hint { display: none; } }
 
 /* Split view: a read-only second pane beside the editor */
-#pane.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+#pane.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 #side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--page); }
 #side[hidden] { display: none; }
 #side .side-bar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 12px; color: var(--text-3); font-family: var(--font-ui); border-bottom: 1px solid var(--line); }

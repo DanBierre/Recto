@@ -9,7 +9,7 @@ const MARKS = new Set(['HeaderMark', 'EmphasisMark', 'StrikethroughMark', 'CodeM
 
 function build(view) {
   const { state } = view, out = new RangeSetBuilder();
-  const live = state.selection.ranges.map(r => [state.doc.lineAt(r.from).from, state.doc.lineAt(r.to).to]);
+  const live = state.readOnly ? [] : state.selection.ranges.map(r => [state.doc.lineAt(r.from).from, state.doc.lineAt(r.to).to]);
   let last = -1;
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(state).iterate({
