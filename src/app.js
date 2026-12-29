@@ -1,7 +1,8 @@
 import { Text, Compartment } from '@codemirror/state';
 import { undo, redo, isolateHistory } from '@codemirror/commands';
 import { MergeView, diff } from '@codemirror/merge';
-import { openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
+import { openSearchPanel, closeSearchPanel, searchPanelOpen, getSearchQuery, setSearchQuery, SearchQuery } from '@codemirror/search';
+import { lastFind } from './find.js';
 import {
   EditorState, EditorView, EditorSelection, extensions, language, wrapping, gutters, indentation, indentExtension,
   spelling, whitespace, marks, spellExt, whitespaceExt, marksExt, languageSetup, referenceExtensions, clearFresh,
@@ -9,7 +10,7 @@ import {
 import { lineNumbers, highlightActiveLineGutter, Decoration } from '@codemirror/view';
 import { foldGutter, ensureSyntaxTree } from '@codemirror/language';
 import { LANGUAGES, languageLabel } from './languages.js';
-import { openPalette, closePalette, paletteOpen, paletteIdle, paletteKind, refreshPalette } from './palette.js';
+import { openPalette, closePalette, paletteOpen, paletteIdle, paletteKind, refreshPalette, takePicked } from './palette.js';
 import { drawPage, turnPage } from './page.js';
 import matcher from '../match.js';
 import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack, agoLabel, dayGroup, firstWords, snippet } from './util.js';
@@ -53,11 +54,11 @@ Hey, thanks for giving it a go. This is a normal note, so type over it, save it 
 
 ## A few things to try
 
-- The **left page** has everything in it. Click a file to turn to it, or a heading to jump there.
+- The **left page** has everything in it. Click a file to open it, or a heading to jump to it.
 - \`Ctrl+P\` finds a file by its name, or by any words you wrote in it. The arrow keys show you each one before you open it.
 - \`Ctrl+Shift+P\` has all the commands, so type what you want to do.
 - **Preview** at the top right shows this note as a printed page, and **Export** saves it as a PDF, a web page or a Word document.
-- \`Ctrl+B\` hides the left page while you're not typing in a note, and \`F11\` hides everything but the words.
+- \`Ctrl+K\` then \`B\` hides the left page, and \`F11\` hides everything but the words.
 
 That's about it. Have fun.
 `;
@@ -112,9 +113,9 @@ function renderSplit() {
 function splitPicker() {
   const others = () => docs.filter(d => !d.view);
   openPalette({
-    placeholder: 'Show which tab beside this one?',
+    placeholder: 'Show which file beside this one?',
     source: q => others()
-      .map(d => ({ label: d === active ? `${docName(d)} (this tab, second view)` : docName(d), run: () => setSplit(d) }))
+      .map(d => ({ label: d === active ? `${docName(d)} (this file, second view)` : docName(d), run: () => setSplit(d) }))
       .filter(i => i.label.toLowerCase().includes(q.toLowerCase())),
   });
 }
@@ -213,13 +214,18 @@ function renderTabs() {
   document.title = active ? `${docName(active)} · Recto` : 'Recto';
   const names = docs.map(docName);
   // Typing calls this on every key, so nothing is rebuilt until something you can see has changed.
-  const key = JSON.stringify(docs.map((d, i) => [d.id, names[i], isDirty(d), !!d.pinned, d === active, stale(d), d.path, d.mtime, d === active ? '' : wordsOf(d)]));
+  // A new note is named by its first line, so its own name is put in place below instead.
+  const naming = active && !active.path;
+  const key = JSON.stringify([new Date().toDateString(), docs.map((d, i) => [d.id, d === active && naming ? '' : names[i], isDirty(d), !!d.pinned, d === active, stale(d), d.path, d.mtime, d === active ? '' : wordsOf(d)])]);
   if (key !== tabsKey) {
     tabsKey = key;
     buildTabs(names);
     renderWhere();
     renderEdges();
     renderDays();
+  } else if (naming) {
+    const name = docName(active), row = tabsEl.querySelector('.tab.active');
+    if (row && row.title !== name) { row.title = row.querySelector('.name').textContent = name; row.querySelector('.close').setAttribute('aria-label', `Close ${name}`); renderWhere(); }
   }
   scheduleMap();
 }
@@ -289,7 +295,8 @@ function buildTabs(names) {
       if (e.button === 1) { e.preventDefault(); if (!d.pinned) closeDoc(d); }
     });
     // On click, not mousedown: a press that turns into a drag moves the file up or down the list instead.
-    if (!on) tab.addEventListener('click', () => turnTo(d));
+    // Only the first click of a double click: the list moves under the mouse, so the second would land on another file.
+    if (!on) tab.addEventListener('click', e => { if (e.detail < 2) turnTo(d); });
     tab.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === tab) { e.preventDefault(); turnTo(d); } });
     tab.addEventListener('contextmenu', e => { e.preventDefault(); tabMenu(d, e.clientX, e.clientY); });
     tab.addEventListener('dragstart', e => { e.dataTransfer.setData('recto/tab', String(d.id)); e.dataTransfer.effectAllowed = 'move'; });
@@ -384,10 +391,12 @@ function jumpTo(n, y = 'start') {
 
 // ---------- files from before, by the day you last had them ----------
 const heads = new Map(); // path -> { text, mtime, missing }: the top of each file
-let drafts = [], draftsStale = true, daysKey = '', daysRound = 0;
+let drafts = [], draftsStale = true, draftsSoon = null, daysKey = '', daysRound = 0;
 async function renderDays() {
   const round = ++daysRound;
-  if (draftsStale) { draftsStale = false; drafts = await api.listDrafts(); if (round !== daysRound) return; }
+  if (draftsStale) { draftsStale = false; draftsSoon = api.listDrafts(); }
+  drafts = await draftsSoon; // every round waits for it, or a second one would draw without them
+  if (round !== daysRound) return;
   const shut = settings.recent.filter(p => !docs.some(d => samePath(d.path, p)));
   const unread = shut.filter(p => !heads.has(p.toLowerCase()));
   if (unread.length) await readHeads(unread);
@@ -396,7 +405,7 @@ async function renderDays() {
     ...shut.filter(p => !heads.get(p.toLowerCase())?.missing).map(p => ({ path: p, time: settings.recentAt[p.toLowerCase()] || 0, text: heads.get(p.toLowerCase())?.text || '' })),
     ...drafts.map(draft => ({ draft, time: draft.time, text: draft.text })),
   ].sort((a, b) => b.time - a.time);
-  const key = JSON.stringify([list.map(i => [i.path || i.draft.id, i.time, i.text.length, i.text.slice(0, 200)]), docs.length > 0]);
+  const key = JSON.stringify([list.map(i => [i.path || i.draft.id, i.time, i.text.length, i.text.slice(0, 200)]), docs.length > 0, new Date().toDateString()]);
   const box = $('#days');
   if (key === daysKey) return;
   daysKey = key;
@@ -412,7 +421,7 @@ async function renderDays() {
       lines: linesIn(it.text), code: !PROSE.has(it.draft ? it.draft.lang || 'text' : languageFor(it.path, it.text)),
     });
     const go = () => { if (leftOver) restLeft(); if (it.draft) openDraft(it.draft); else openPath(it.path); $('#recent').scrollTop = 0; };
-    el.addEventListener('click', go);
+    el.addEventListener('click', e => { if (e.detail < 2) go(); });
     el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
     el.addEventListener('contextmenu', e => {
       e.preventDefault();
@@ -421,7 +430,7 @@ async function renderDays() {
         it.path && '-',
         it.path && { label: 'Copy path', run: () => copyPath(it.path) },
         it.path && { label: 'Show in File Explorer', run: () => api.reveal(it.path) },
-        it.path && { label: 'Take off this list', run: () => pruneRecent(it.path) },
+        it.path && { label: 'Remove from this list', run: () => pruneRecent(it.path) },
       ]);
     });
     box.append(el);
@@ -450,10 +459,15 @@ function renderEdges() {
 }
 
 const whereEl = $('#where');
+// Short of room, the folder gives way before the file's name does.
+function nameHead(text) {
+  const cut = text.lastIndexOf(' \\ ') + 3;
+  whereEl.replaceChildren(...(cut > 2 ? [text.slice(0, cut), text.slice(cut)] : [text]).map(t => Object.assign(document.createElement('span'), { textContent: t })));
+}
 function renderWhere() {
   const d = active;
   lineUp();
-  whereEl.textContent = !d ? '' : d.path ? d.path.split(/[\\/]/).slice(-2).join(' \\ ') : docName(d);
+  nameHead(!d ? '' : d.path ? d.path.split(/[\\/]/).slice(-2).join(' \\ ') : docName(d));
   whereEl.title = d?.path ? `${d.path}\nClick to show in File Explorer` : '';
 }
 whereEl.addEventListener('click', () => active?.path && api.reveal(active.path));
@@ -483,6 +497,7 @@ function renderSide() {
   $('#files').hidden = at !== 'files' || (paletteOpen() && !paletteIdle());
   $('#find').hidden = at !== 'find';
   prefsEl.hidden = at !== 'settings';
+  document.body.classList.toggle('hunting', at === 'find' || (paletteOpen() && !paletteIdle())); // a small window makes room for what was found
   for (const b of leftEl.querySelectorAll('[data-side]')) { b.classList.toggle('on', b.dataset.side === lit); b.setAttribute('aria-pressed', b.dataset.side === lit); }
   scheduleMap();
 }
@@ -515,7 +530,7 @@ $('#recent').addEventListener('keydown', e => {
 });
 $('#sides').addEventListener('click', e => {
   const to = e.target.closest('[data-side]')?.dataset.side;
-  if (to === 'files') { closePalette(); goSide('files'); }
+  if (to === 'files') { closePalette(); goSide('files'); bringLeft(); openGoTo(); }
   if (to === 'commands') openCommands();
   if (to === 'find') { if (active) findInTab(); else flash('Open a file first, then search in it'); }
 });
@@ -527,7 +542,7 @@ $('.end').addEventListener('click', e => {
 });
 $('#brand').addEventListener('click', toggleLeft);
 $('#show-left').addEventListener('click', toggleLeft);
-window.addEventListener('mousedown', e => { if (leftOver && !leftEl.contains(e.target) && !menuEl.contains(e.target) && !e.target.closest('dialog, #show-left')) restLeft(); }, true);
+window.addEventListener('mousedown', e => { if (leftOver && !leftEl.contains(e.target) && !menuEl.contains(e.target) && !peekEl.contains(e.target) && !e.target.closest('dialog, #show-left')) restLeft(); }, true);
 window.addEventListener('resize', layoutLeft);
 $('.two').addEventListener('click', e => {
   const to = e.target.closest('[data-where]')?.dataset.where;
@@ -549,6 +564,9 @@ function renderWhich() {
 // ---------- a look at a file before you open it ----------
 const peekEl = $('#peek'), spot = new Compartment(), peeks = new Map();
 let peekView = null, peeked = null, peekRound = 0;
+// A click on the page being shown opens it. The scrollbar still scrolls.
+peekEl.addEventListener('mousedown', e => { if (e.target.closest('.cm-content')) e.stopPropagation(); e.preventDefault(); }, true);
+peekEl.addEventListener('click', () => takePicked());
 async function peek({ doc, path, draft, line = 0, hits = [] }) {
   const round = ++peekRound;
   let text, lang, name, key;
@@ -575,10 +593,10 @@ async function peek({ doc, path, draft, line = 0, hits = [] }) {
     peekEl.classList.toggle('prose', PROSE.has(lang));
     peekView.setState(EditorState.create({ doc: text, extensions: [referenceExtensions({ lang, wrap: PROSE.has(lang) || settings.wrap || settings.layout === 'page', quiet: settings.quietMarks && lang === 'markdown' }), spot.of([])] }));
   }
-  whereEl.textContent = name;
+  nameHead(name);
   const at = line ? peekView.state.doc.line(Math.min(line, peekView.state.doc.lines)) : null;
-  const marks = at ? [Decoration.line({ class: 'cm-found' }).range(at.from), ...hits.map(([a, b]) => Decoration.mark({ class: 'cm-hit' }).range(at.from + a, Math.min(at.from + b, at.to)))].filter(m => m.to <= at.to && (m.from < m.to || m.value.spec.class === 'cm-found')) : [];
-  peekView.dispatch({ effects: [spot.reconfigure(EditorView.decorations.of(Decoration.set(marks, true))), EditorView.scrollIntoView(at ? at.from : 0, { y: at ? 'center' : 'start' })] });
+  const marks = at ? [Decoration.line({ class: 'cm-found' }).range(at.from), ...hits.filter(([a]) => at.from + a < at.to).map(([a, b]) => Decoration.mark({ class: 'cm-hit' }).range(at.from + a, Math.min(at.from + b, at.to)))] : [];
+  peekView.dispatch({ effects: [spot.reconfigure(EditorView.decorations.of(Decoration.set(marks, true))), EditorView.scrollIntoView(at ? Math.min(at.from + (hits[0]?.[0] ?? 0), at.to) : 0, { y: at ? 'center' : 'start' })] });
 }
 function hidePeek() {
   peekRound++;
@@ -623,7 +641,7 @@ function ask(question, name, detail, save, no) {
 }
 
 const askUnsaved = d => (d.missing
-  ? ask('Save * again?', docName(d), 'It was deleted outside Recto, so this tab is the last copy.', 'Save', "Don't save")
+  ? ask('Save * again?', docName(d), 'It was deleted outside Recto, so this is the last copy.', 'Save', "Don't save")
   : ask('Save changes to *?', docName(d), settings.keepDrafts ? "If you don't, Ctrl+Shift+T brings it back for the next 30 days." : "Your changes are lost if you don't save them.", 'Save', "Don't save"));
 
 async function closeDoc(d, { ask: asking = true } = {}) {
@@ -653,6 +671,7 @@ async function closeDoc(d, { ask: asking = true } = {}) {
   docs.splice(i, 1);
   if (d.path) { heads.delete(d.path.toLowerCase()); if (settings.recent.some(p => samePath(p, d.path))) stampRecent(d.path); }
   if (d === active) {
+    if (searchPanelOpen(view.state)) closeSearchPanel(view); // its Replace buttons would go on working on a closed file
     active = null;
     activate(docs[Math.min(i, docs.length - 1)] || null);
   } else renderTabs();
@@ -665,7 +684,7 @@ async function closeDoc(d, { ask: asking = true } = {}) {
 // Ctrl+W and the Close tab command. A pin is there to stop exactly this.
 function closeActive() {
   if (!active) return;
-  if (active.pinned) return flash('This tab is pinned. Right-click it to unpin or close it');
+  if (active.pinned) return flash('This file is pinned. Right-click it in the list to unpin or close it');
   closeDoc(active);
 }
 
@@ -786,7 +805,7 @@ async function save(d = active, { as = false, quiet = false, force = false } = {
   }
   // Saving over a file that's open in another tab: that tab would be left showing the old text.
   const other = docs.find(x => x !== d && samePath(x.path, p));
-  if (other && isDirty(other)) { toast(`${basename(p)} is open in another tab with unsaved changes. Save or close that one first.`); return false; }
+  if (other && isDirty(other)) { toast(`${basename(p)} is already open with unsaved changes. Save or close that one first.`); return false; }
   if (trims(d, p) && d === active) {
     // Trim trailing spaces, but leave the line the cursor sits on alone so typing isn't disturbed.
     const cur = view.state.doc.lineAt(view.state.selection.main.head).number;
@@ -846,7 +865,7 @@ async function settleConflict(d, { quiet }) {
   if (a === 1) { if (d !== active) activate(d); compareSaved(d); }
   return a === 0 ? save(d, { force: true }) : false;
 }
-const changedNote = d => `${docName(d)} changed outside Recto. Your edits are kept. Click "Changed on disk" at the bottom to take theirs.`;
+const changedNote = d => `${docName(d)} changed outside Recto. Your edits are kept. Click "Changed on disk" at the bottom to load the new version.`;
 
 async function saveAll() {
   for (const d of docs) if (isDirty(d) && d.path) await save(d);
@@ -884,7 +903,7 @@ async function reloadFromDisk(d, { force = false, exact = false } = {}) {
   const text = r.content.replace(/\r\n?/g, '\n');
   const cur = textOf(d);
   // Change only what's different, so the cursor and the scroll stay put. It's still one step, so Ctrl+Z can bring your version back.
-  const tr = stateOf(d).update({ changes: editsBetween(cur.toString(), text), annotations: isolateHistory.of('full') });
+  const tr = stateOf(d).update({ changes: editsBetween(cur.toString(), text), effects: clearFresh.of(null), annotations: isolateHistory.of('full') });
   if (d === active) view.dispatch(tr); else d.state = tr.state;
   d.saved = textOf(d);
   d.mtime = r.mtime;
@@ -943,7 +962,7 @@ api.onQuickNotes((notes, front, lost) => {
     closeMenu();
   }
   if (last && (front || !active)) activate(last);
-  else if (last) { renderTabs(); flash(notes.length > 1 ? 'Your quick notes are in new tabs' : 'Your quick note is in a new tab'); }
+  else if (last) { renderTabs(); flash(notes.length > 1 ? 'Your quick notes are in the list of open files' : 'Your quick note is open here now'); }
   saveSession();
 });
 
@@ -985,13 +1004,13 @@ function sessionData() {
   };
 }
 
-const lostNote = (copy, what = 'your tabs from last time') => toast(`Recto couldn't read ${what}, so it kept a copy: ${copy}`);
+const lostNote = (copy, what = 'your files from last time') => toast(`Recto couldn't read ${what}, so it kept a copy: ${copy}`);
 let sessionTrouble = false;
 function saveSession() {
   clearTimeout(sessionTimer);
   if (!restored) return true; // a half-loaded list of tabs must never replace the real one
   const ok = api.saveSessionSync(sessionData());
-  if (!ok && !sessionTrouble) toast("Recto can't keep your unsaved tabs right now. Is the disk full? Save your work to be safe.");
+  if (!ok && !sessionTrouble) toast("Recto can't keep your unsaved notes right now. Is the disk full? Save your work to be safe.");
   sessionTrouble = !ok;
   if (typeof ok === 'string') lostNote(ok);
   if (ok && untold.length) api.quickTaken(untold.splice(0));
@@ -1003,7 +1022,7 @@ window.addEventListener('beforeunload', e => {
   if (saveSession() || closeAnyway || !docs.some(isDirty)) return;
   e.preventDefault(); // stay open: this window has the only copy
   if (unsavedEl.open) return;
-  ask('Close * anyway?', 'Recto', "Recto can't keep your unsaved tabs right now. The disk may be full. Save them first, or they'll be lost.", 'Keep it open', 'Close it')
+  ask('Close * anyway?', 'Recto', "Recto can't keep your unsaved notes right now. The disk may be full. Save them first, or they'll be lost.", 'Keep it open', 'Close it')
     .then(r => { if (r === 1) { closeAnyway = true; window.close(); } });
 });
 
@@ -1253,7 +1272,7 @@ function symbols() {
   const code = [
     /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|def|fn|func|interface|type|enum|struct|trait|impl|module|namespace)\s+([A-Za-z_$][\w$]*)/,
     /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/,
-    /^\s*(?:public|private|protected|static|async|\s)*\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/,
+    /^\s*(?:(?:public|private|protected|static|async)\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/,
     /^\s*([.#]?[A-Za-z][\w-]*(?:[ .#:>][\w-]*)*)\s*\{\s*$/, // CSS rules
   ];
   let fence = '';
@@ -1267,6 +1286,7 @@ function symbols() {
       if (m) out.push({ name: '  '.repeat(m[1].length - 1) + m[2], line: n });
       continue;
     }
+    if (text.length > 500) continue; // squashed code, not a heading worth listing
     for (const re of code) {
       const m = re.exec(text);
       if (m && !/^(if|for|while|switch|catch|return|else)$/.test(m[1])) { out.push({ name: m[1], line: n }); break; }
@@ -1275,7 +1295,7 @@ function symbols() {
   return out;
 }
 
-function openGoTo(prefix = '') {
+function openGoTo(prefix = '', most = 8) {
   if (folderStale) loadFolderFiles().then(refreshPalette);
   const startSel = active && view.state.selection;
   const startScroll = active && view.scrollDOM.scrollTop;
@@ -1306,7 +1326,7 @@ function openGoTo(prefix = '') {
         const [n, c] = q.slice(1).split(/[:,]/).map(Number);
         if (!active) return [];
         if (!n) return [{ label: `Type a line number (1–${view.state.doc.lines})`, run: restore }];
-        return [{ label: `Go to line ${n}${c ? `, column ${c}` : ''}`, run: () => goToLine(n, c || 1), preview: peek(n) }];
+        return [{ label: `Go to line ${Math.max(1, Math.min(n, view.state.doc.lines))}${c ? `, column ${c}` : ''}`, run: () => goToLine(n, c || 1), preview: peek(n) }];
       }
       if (q.startsWith('@')) {
         const list = !active ? [] : symbols().map(s => ({ label: s.name, detail: `:${s.line}`, run: () => goToLine(s.line), preview: peek(s.line) }));
@@ -1314,12 +1334,15 @@ function openGoTo(prefix = '') {
         if (!list.length) return [{ label: 'No symbols in this file', run: restore }];
         return sq ? rank(list, sq) : list;
       }
-      const names = fileItems(q).slice(0, 8);
-      if (q.trim().length < 2 || /:\d*$/.test(q)) return names;
+      const every = fileItems(q), names = every.slice(0, most);
+      if (every.length > most) names.push({ label: `${every.length - most} more ${every.length - most === 1 ? 'name' : 'names'}`, group: 'File names', run: () => openGoTo(q, 200) });
+      // One letter is in every line, but one 木 is a word.
+      if (/^\w$/.test(q.trim()) || /:\d*$/.test(q)) return names;
       // The names show at once. The words follow a short pause in typing, since that means reading files.
       wait = setTimeout(async () => {
-        const hits = await searchNotes(q.trim(), { loose: true, folder: true });
-        if (hits) more([...names, ...matchItems(hits, q.trim(), { each: 4 })]);
+        const rows = hits => [...names, ...matchItems(hits, q.trim(), { each: 4 })];
+        const hits = await searchNotes(q.trim(), { loose: true, folder: true, early: got => more(Object.assign(rows(got), { pending: true })) });
+        if (hits) more(rows(hits));
       }, 140);
       names.pending = true;
       return names;
@@ -1339,13 +1362,25 @@ function fileItems(q) {
     seen.add(key);
     const near = settings.folder && key.startsWith(settings.folder.toLowerCase() + '\\') ? dirname(relativeTo(settings.folder, p)) : nearby(p);
     const doc = docs.find(d => samePath(d.path, p));
-    list.push({ label: basename(p), full: near + '\\' + basename(p), title: p, detail: state || (near === '.' ? '' : near), group: 'File names', preview: () => peek(doc ? { doc, line } : { path: p, line }), run: () => openPath(p, { line }) });
+    list.push({ label: basename(p), full: near + '\\' + basename(p), title: p, near: near === '.' ? '' : near, detail: state || (near === '.' ? '' : near), group: 'File names', preview: () => peek(doc ? { doc, line } : { path: p, line }), run: () => openPath(p, { line }) });
   };
   for (const d of docs) if (d.path) push(d.path, d === active ? 'This file' : 'Open');
   for (const d of docs) if (!d.path) list.push({ label: docName(d), detail: d === active ? 'This file' : 'Open', group: 'File names', preview: () => peek({ doc: d }), run: () => activate(d) });
   for (const p of settings.recent) push(p, '');
   for (const draft of drafts) list.push({ label: draft.title || noteName(draft.text.split('\n', 6)) || 'untitled', detail: 'Closed draft', group: 'File names', preview: () => peek({ draft }), run: () => openDraft(draft) });
   for (const p of folderFiles || []) push(p, '');
+  // Two files with one name: say which folder, open or not.
+  const count = new Map();
+  for (const it of list) if (it.title) count.set(it.label, (count.get(it.label) || 0) + 1);
+  for (const it of list) if (count.get(it.label) > 1 && it.near && it.detail !== it.near) it.detail = `${it.near}, ${it.detail}`;
+  // A path, copied from Explorer or typed either way round.
+  const asPath = query.trim().replace(/^"|"$/g, '').replace(/\//g, '\\').toLowerCase();
+  if (asPath.includes('\\')) {
+    const there = list.filter(it => it.title?.toLowerCase().includes(asPath)).map(it => ({ ...it, hits: [] }));
+    if (there.length || !/^([a-z]:|\\)\\/.test(asPath)) return there;
+    const p = query.trim().replace(/^"|"$/g, '').replace(/\//g, '\\');
+    return [{ label: basename(p) || p, title: p, detail: 'Open this path', group: 'File names', hits: [], run: () => openPath(p, { line }) }];
+  }
   // Words in the name count for most, then in its folder, then letters in order (apjs finds app.js).
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   return list.map(it => {
@@ -1360,7 +1395,7 @@ function fileItems(q) {
 // ---------- commands ----------
 // By what you'd be trying to do, the same groups the Commands page shows.
 const COMMAND_GROUPS = {
-  'Files and tabs': [
+  'Files': [
     ['New file', 'Ctrl+N', newFile],
     ['Open file…', 'Ctrl+O', openDialog],
     ['Open folder…', '', chooseFolder],
@@ -1369,11 +1404,11 @@ const COMMAND_GROUPS = {
     ['Save', 'Ctrl+S', () => save()],
     ['Save as…', 'Ctrl+Shift+S', () => save(active, { as: true })],
     ['Save all', '', saveAll],
-    ['Close tab', 'Ctrl+W', closeActive],
-    ['Close other tabs', '', () => closeEach(docs.filter(x => x !== active))],
-    ['Close all tabs', '', () => closeEach([...docs])],
-    ['Pin or unpin tab', '', () => togglePin()],
-    ['Reopen closed tab', 'Ctrl+Shift+T', reopenClosed],
+    ['Close file', 'Ctrl+W', closeActive],
+    ['Close other files', '', () => closeEach(docs.filter(x => x !== active))],
+    ['Close all files', '', () => closeEach([...docs])],
+    ['Pin or unpin file', '', () => togglePin()],
+    ['Reopen closed file', 'Ctrl+Shift+T', reopenClosed],
     ['Closed drafts…', '', openDrafts],
     ['Reload from disk', '', () => takeFromDisk()],
     ['Show in File Explorer', '', () => active?.path && api.reveal(active.path)],
@@ -1396,10 +1431,10 @@ const COMMAND_GROUPS = {
     ['Search my notes…', '', () => openFindInFiles({ notes: true })],
     ['Go to line…', 'Ctrl+G', () => openGoTo(':')],
     ['Go to symbol…', 'Ctrl+R', () => openGoTo('@')],
-    ['Find', 'Ctrl+F', () => active && openSearchPanel(view)],
-    ['Find and replace', 'Ctrl+H', () => active && openSearchPanel(view)],
+    ['Find', 'Ctrl+F', () => active && findInTab()],
+    ['Find and replace', 'Ctrl+H', () => active && findInTab()],
     ['Compare with saved file', '', () => compareSaved()],
-    ['Compare with another tab…', '', compareTab],
+    ['Compare with another file…', '', compareTab],
     ['File history…', '', () => openHistory()],
   ],
   'Edit the text': [
@@ -1439,15 +1474,15 @@ const COMMAND_GROUPS = {
   'How it looks': [
     ['Show or hide the left page', 'Ctrl+K B', toggleLeft],
     ['Toggle preview', 'Ctrl+Shift+M', togglePreview],
-    ['Split view: show a tab beside this one…', '', splitPicker],
+    ['Split view: show a file beside this one…', '', splitPicker],
     ['Close split view', '', () => setSplit(null)],
     ['Toggle focus mode', 'F11', toggleZen],
     ['Layout: classic', '', () => setLayout('classic')],
     ['Layout: page', '', () => setLayout('page')],
     ['Choose theme…', '', openThemes],
-    ['Theme: light', '', () => setSetting('theme', 'light')],
-    ['Theme: dark', '', () => setSetting('theme', 'dark')],
-    ['Theme: follow Windows', '', () => setSetting('theme', 'system')],
+    ['Theme: light', '', () => pickTheme(settings.tone, 'light')],
+    ['Theme: dark', '', () => pickTheme(settings.tone, 'dark')],
+    ['Theme: follow Windows', '', () => pickTheme(settings.tone, 'system')],
     ['Font: choose the reading font…', '', () => pickFont('font')],
     ['Font: choose the code font…', '', () => pickFont('codeFont')],
     ['Reading font: serif', '', () => setSetting('font', 'serif')],
@@ -1492,7 +1527,7 @@ function openCommands(group = null) {
       if (group) return COMMAND_GROUPS[group].map(c => ({ ...commandItem(c), group }));
       const lately = settings.usedCommands.map(l => COMMANDS.find(c => c[0] === l)).filter(Boolean);
       return [
-        ...lately.map(c => ({ ...commandItem(c), group: 'Used lately' })),
+        ...lately.map(c => ({ ...commandItem(c), group: 'Recently used' })),
         ...Object.entries(COMMAND_GROUPS).map(([g, l]) => ({ label: g, detail: String(l.length), group: 'All commands', run: () => openCommands(g) })),
       ];
     },
@@ -1501,7 +1536,7 @@ function openCommands(group = null) {
 
 async function reopenClosed() {
   const last = closedStack.pop();
-  if (!last) return flash('No closed tabs to bring back');
+  if (!last) return flash('No closed files to bring back');
   const path = typeof last === 'string' ? last : last.path; // older versions kept only the path
   if (path) {
     const open = docs.some(x => samePath(x.path, path)), d = await openPath(path);
@@ -1667,11 +1702,11 @@ function pickFont(key) {
       const typed = q.trim();
       if (typed && !installed.some(n => n.toLowerCase() === typed.toLowerCase()) && hasFont(typed)) names.unshift(typed);
       const row = (label, value) => ({
-        label, detail: keep === value ? 'current' : '', font: value ? stack(value) : undefined,
+        label, current: keep === value, detail: keep === value ? 'current' : '', font: value ? stack(value) : undefined,
         preview: () => show(value), run: () => { setSetting(key, value); if (resting === 'settings') renderPrefs(); },
       });
       const list = names.map(n => row(n, n));
-      if (!typed) list.unshift(row(code ? 'Recto default' : 'Serif (Recto default)', code ? '' : 'serif'));
+      if (!typed) list.unshift(row(code ? 'Recto default' : 'Serif (built in)', code ? '' : 'serif'));
       if (!list.length) return [{ label: `"${typed}" isn't installed on this computer`, run: () => show(keep) }];
       return list;
     },
@@ -1753,6 +1788,7 @@ function renderViewer() {
   viewerEl.textContent = '';
   viewerEl.className = on ? 'viewer-' + (d.compare ? 'compare' : d.view || 'table') : '';
   if (!on) return;
+  if (searchPanelOpen(view.state)) closeSearchPanel(view); // never leave Replace all working on words you can't see
   if (d.compare) return renderCompare(d);
   if (d.view === 'image') {
     const img = new Image();
@@ -1827,15 +1863,15 @@ async function compareSaved(d = active) {
   const r = await api.readFile(d.path, { asText: true, encoding: d.picked });
   const text = r.content?.replace(/\r\n?/g, '\n');
   if (text == null) return flash(`Couldn't read ${docName(d)} from disk`);
-  compareWith(d, { label: 'Saved file ↔ This tab', text, restorable: true });
+  compareWith(d, { label: 'Saved file ↔ This file', text, restorable: true });
 }
 
 function compareTab() {
   if (!active || active.view) return;
   const d = active, others = docs.filter(o => o !== d && !o.view);
-  if (!others.length) return flash('Open another tab to compare with');
+  if (!others.length) return flash('Open another file to compare with');
   openPalette({
-    placeholder: 'Compare with tab',
+    placeholder: 'Compare with file',
     source: q => rank(others.map(o => ({
       label: docName(o), detail: o.path ? dirname(o.path) : '',
       run: () => compareWith(d, { label: `${docName(o)} ↔ ${docName(d)}`, text: textOf(o).toString(), restorable: false }),
@@ -1855,7 +1891,7 @@ async function openHistory(d = active) {
       run: async () => {
         try {
           const text = await api.historyRead(d.path, v.file);
-          compareWith(d, { label: `${whenLabel(v.time)} ↔ This tab`, text, restorable: true });
+          compareWith(d, { label: `${whenLabel(v.time)} ↔ This file`, text, restorable: true });
         } catch { flash("Couldn't read that version"); }
       },
     })), q),
@@ -1895,7 +1931,10 @@ function csvTable(text, sep) {
 function findInTab() {
   if (active.compare || active.view) return; // no text on screen to search
   if (showsViewer(active)) toggleTable();
+  resting = 'find'; // it may be open already, on a left page that has since gone away
+  bringLeft();
   openSearchPanel(view);
+  if (!getSearchQuery(view.state).search && lastFind()?.search) { view.dispatch({ effects: setSearchQuery.of(lastFind()) }); openSearchPanel(view); }
 }
 
 function toggleTable() {
@@ -2031,8 +2070,7 @@ function pickTheme(tone, theme) {
 }
 
 themesEl.querySelector('.follow').addEventListener('click', () => {
-  setSetting('theme', settings.theme === 'system' ? (isDark() ? 'dark' : 'light') : 'system');
-  renderPrefs();
+  pickTheme(settings.tone, settings.theme === 'system' ? (isDark() ? 'dark' : 'light') : 'system');
 });
 // Any paper, any ink. The picker shows the colour in use, so there's always something to start from.
 function renderOwn() {
@@ -2059,7 +2097,7 @@ const PREFS = [
   ['Look', [['turn', 'Turn the page between files']]],
   ['Writing', [
     ['wrap', 'Wrap code by default'], ['lineNums', 'Line numbers in code'], ['proseLineNums', 'Line numbers in notes'],
-    ['measure', 'Comfortable line length in notes'], ['quietMarks', 'Hide Markdown marks away from the cursor'],
+    ['measure', 'Comfortable line length in notes'], ['quietMarks', "Hide Markdown marks until the cursor's on the line"],
     ['spellcheck', 'Spellcheck in notes'], ['showWhitespace', 'Show spaces and tabs'], ['startBlank', 'Start with a blank page'],
   ]],
   ['Saving', [
@@ -2074,7 +2112,7 @@ const PREF_NOW = {
   Writing: () => (settings.spellcheck ? 'Spellcheck on' : 'Spellcheck off'),
   Saving: () => (settings.history ? 'Versions kept' : 'Versions off'),
   Windows: () => (settings.quickNote ? 'Quick note on' : 'Quick note off'),
-  Online: () => (settings.autoUpdate ? 'Checks for updates' : 'Stays offline'),
+  Online: () => (settings.autoUpdate ? 'Checks for updates' : 'Update checks off'),
 };
 let prefPart = 'Look';
 let clearArmed = false;
@@ -2292,7 +2330,7 @@ async function renderSidebar() {
     b.textContent = 'Open a folder';
     b.addEventListener('click', chooseFolder);
     empty.append(b);
-    if (settings.recentFolders.length) empty.append(Object.assign(document.createElement('h3'), { textContent: 'Folders you had open' }));
+    if (settings.recentFolders.length) empty.append(Object.assign(document.createElement('h3'), { textContent: 'Recent folders' }));
     for (const p of settings.recentFolders) {
       const row = document.createElement('button');
       row.className = 'row';
@@ -2626,20 +2664,20 @@ api.onContextMenu(p => {
 });
 
 function tabMenu(d, x, y) {
-  const i = docs.indexOf(d);
+  const below = docs.slice(docs.indexOf(d) + 1).filter(t => t !== active); // the open file always sits at the top
   showMenu(x, y, [
     { label: d.pinned ? 'Unpin' : 'Pin', run: () => togglePin(d) },
-    d === splitDoc ? { label: 'Close split view', run: () => setSplit(null) } : !d.view && { label: 'Show beside current tab', run: () => setSplit(d) },
+    d === splitDoc ? { label: 'Close split view', run: () => setSplit(null) } : !d.view && { label: 'Show in split view', run: () => setSplit(d) },
     { label: 'Close', key: 'Ctrl+W', run: () => closeDoc(d) },
     { label: 'Close others', run: () => closeEach(docs.filter(t => t !== d)) },
-    i < docs.length - 1 && { label: 'Close the ones after it', run: () => closeEach(docs.slice(i + 1)) },
+    d !== active && below.length > 0 && { label: 'Close the ones below it', run: () => closeEach(below) },
     '-',
     d.path && { label: 'Copy path', run: () => copyPath(d.path) },
     d.path && { label: 'Show in File Explorer', run: () => api.reveal(d.path) },
     d.path && !d.view && { label: 'Compare with saved file', run: () => { activate(d); compareSaved(d); } },
     d.path && !d.view && { label: 'File history…', run: () => { activate(d); openHistory(d); } },
     d.path && '-',
-    { label: 'Reopen closed tab', key: 'Ctrl+Shift+T', run: reopenClosed },
+    { label: 'Reopen closed file', key: 'Ctrl+Shift+T', run: reopenClosed },
   ]);
 }
 
@@ -2651,7 +2689,7 @@ function openFindInFiles({ notes = false } = {}) {
   const folder = notes ? null : settings.folder;
   let wait = 0;
   openPalette({
-    placeholder: folder ? `Find in ${basename(folder)}` : 'Search your open tabs, recent files and closed drafts',
+    placeholder: folder ? `Find in ${basename(folder)}` : 'Search your open files, recent files and closed drafts',
     value: sel && !sel.includes('\n') ? sel : '',
     source: q => {
       if (q.length < 2) return [{ label: 'Type at least 2 characters', run: () => view.focus() }];
@@ -2664,19 +2702,21 @@ function openFindInFiles({ notes = false } = {}) {
   });
 }
 
-async function searchNotes(q, { loose = false, folder = false } = {}) {
+// `early` gets what's already in memory, before the disk has answered.
+async function searchNotes(q, { loose = false, folder = false, early } = {}) {
   const open = searchOpenDocs(q, loose);
   const paths = [...settings.recent, ...(folder && folderFiles || [])], seen = new Set(docs.filter(d => d.path).map(d => d.path.toLowerCase()));
   const shut = paths.filter(p => { const k = p.toLowerCase(), first = !seen.has(k); seen.add(k); return first; });
-  const [files, kept] = await Promise.all([api.searchFiles(shut, q, loose), api.listDrafts()]);
-  if (!files) return null; // a newer search took over
-  const inDrafts = kept.flatMap(draft => linesWith(draft.text.split('\n'), q, loose).map(h => ({ ...h, draft })));
-  return [...open, ...inDrafts, ...files].slice(0, 300);
+  const disk = api.searchFiles(shut, q, loose), kept = await api.listDrafts();
+  const near = [...open, ...kept.flatMap(draft => linesWith(draft.text.split('\n'), q, loose).map(h => ({ ...h, draft })))];
+  if (near.length) early?.(near.slice(0, 300));
+  const files = await disk;
+  return files && [...near, ...files].slice(0, 300); // nothing: a newer search took over
 }
 
 function linesWith(list, q, loose) {
   const match = matcher(q, loose);
-  return list.map((text, i) => ({ line: i + 1, hits: match(text), text: text.slice(0, 2000) })).filter(h => h.hits);
+  return list.flatMap((text, i) => { const hits = match(text); return hits ? [{ line: i + 1, hits, ...matcher.around(text, hits) }] : []; });
 }
 
 function searchOpenDocs(q, loose) {
@@ -2689,7 +2729,7 @@ function searchOpenDocs(q, loose) {
       if (out.length >= 300) break;
       n++;
       const hits = match(text);
-      if (hits) out.push({ doc: d, path: d.path, line: n, hits, text: text.slice(0, 2000) });
+      if (hits) out.push({ doc: d, path: d.path, line: n, hits, ...matcher.around(text, hits) });
     }
   }
   return out;
@@ -2697,24 +2737,28 @@ function searchOpenDocs(q, loose) {
 
 // One row for each line that matched, under the name of its file. `each`: at most this many a file.
 function matchItems(hits, q, { each = Infinity } = {}) {
-  const count = new Map(), out = [];
+  const count = new Map(), out = [], named = new Map();
   for (const h of hits) {
     const key = h.doc?.id ?? h.draft?.id ?? h.path.toLowerCase(), n = (count.get(key) || 0) + 1;
     count.set(key, n);
     if (n > each) continue;
-    const s = snippet(h.text, h.hits);
+    const s = snippet(h.text, h.hits.map(([a, b]) => [a - h.skip, b - h.skip]));
     out.push({
-      label: s.text, hits: s.hits, line: h.line, key2: key, group: 'Words you wrote',
+      label: s.text, hits: s.hits, line: h.line, from: key, path: h.path, group: 'In the text',
       file: h.draft ? h.draft.title || noteName(h.draft.text.split('\n', 6)) || 'untitled' : h.doc ? docName(h.doc) : settings.folder && h.path.toLowerCase().startsWith(settings.folder.toLowerCase() + '\\') ? relativeTo(settings.folder, h.path) : basename(h.path),
       state: h.doc ? (h.doc === active ? 'This file' : 'Open') : h.draft ? 'Closed draft' : agoLabel(settings.recentAt[h.path.toLowerCase()]),
       preview: () => peek({ doc: h.doc, path: h.path, draft: h.draft, line: h.line, hits: h.hits }),
       run: () => openHit(h),
     });
   }
+  // Two files with one name: the folder goes in front.
+  const note = (name, p) => named.set(name, (named.get(name) || new Set()).add(p.toLowerCase()));
+  for (const p of [...docs.map(d => d.path), ...settings.recent, ...hits.map(h => h.path)]) if (p) note(basename(p), p);
+  for (const i of out) if (i.path && named.get(i.file)?.size > 1) i.file = i.path.split(/[\\/]/).slice(-2).join(' \\ ');
   // The rest of a file's matches are one press away: it opens with Find already filled in.
   for (const [key, n] of count) if (n > each) {
-    const at = out.findLastIndex(i => i.key2 === key), h = hits.find(x => (x.doc?.id ?? x.draft?.id ?? x.path.toLowerCase()) === key);
-    out.splice(at + 1, 0, { label: `${n - each} more in this file`, group: out[at].group, file: out[at].file, state: out[at].state, key2: key, run: async () => { if (await openHit(h)) findWords(q); } });
+    const at = out.findLastIndex(i => i.from === key), h = hits.find(x => (x.doc?.id ?? x.draft?.id ?? x.path.toLowerCase()) === key);
+    out.splice(at + 1, 0, { label: `${n - each} more in this file`, group: out[at].group, file: out[at].file, state: out[at].state, from: key, run: async () => { if (await openHit(h)) findWords(q); } });
   }
   return out;
 }
@@ -2751,7 +2795,7 @@ async function openFolder(p) {
 }
 
 function openRecentFolder() {
-  const list = settings.recentFolders.map(p => ({ label: basename(p) || p, title: p, detail: p === settings.folder ? 'current' : nearby(p), group: 'Folders you had open', run: () => openFolder(p) }));
+  const list = settings.recentFolders.map(p => ({ label: basename(p) || p, title: p, detail: p === settings.folder ? 'current' : nearby(p), group: 'Recent folders', run: () => openFolder(p) }));
   const other = [{ label: 'Choose another folder…', group: 'Or', run: chooseFolder }, settings.folder && { label: 'Close this folder', group: 'Or', run: () => setFolder(null) }].filter(Boolean);
   openPalette({ placeholder: 'Open a folder', source: q => [...rank(list, q), ...rank(other, q)] });
 }
@@ -2765,7 +2809,7 @@ window.addEventListener('blur', () => {
 function showShortcuts() {
   const list = [
     ['Ctrl+P', 'Find a file, or words you wrote ( : line, @ symbol, > command)'], ['Ctrl+Shift+P', 'Commands'], ['Ctrl+N / O / S', 'New, open, save'],
-    ['Ctrl+W', 'Close tab'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+Tab', 'Next tab'], ['Ctrl+1–9', 'Jump to tab'],
+    ['Ctrl+W', 'Close file'], ['Ctrl+Shift+T', 'Reopen closed file'], ['Ctrl+Tab', 'Next file'], ['Ctrl+1–9', 'Jump to an open file'],
     ['Ctrl+F / H', 'Find, replace'], ['Ctrl+Shift+F', 'Find in folder, or search your notes'], ['Ctrl+D', 'Select next match'], ['Ctrl+Shift+L', 'Cursor on each line'],
     ['Alt+drag', 'Column select'], ['Ctrl+Shift+D', 'Duplicate line'], ['Ctrl+Shift+K', 'Delete line'],
     ['Ctrl+Shift+↑ ↓', 'Move line'], ['Ctrl+/', 'Toggle comment'], ['Ctrl+J', 'Join lines'], ['Ctrl+L', 'Select line'],
@@ -2820,7 +2864,7 @@ const chordKeys = {
 };
 
 window.addEventListener('keydown', e => {
-  if ((paletteOpen() && !paletteIdle()) || document.querySelector('dialog[open]')) return;
+  if (document.querySelector('dialog[open]')) return;
   if (!menuEl.hidden) { menuKey(e); if (e.defaultPrevented || ['Shift', 'Control', 'Alt', 'ContextMenu'].includes(e.key)) return; }
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey || e.metaKey;
@@ -2853,14 +2897,24 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'F1') run = showShortcuts;
   else if (e.key === 'F9') run = () => lines(ls => [...ls].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
   else if (e.key === 'F11') run = toggleZen;
+  else if (e.key === 'Escape' && document.querySelector('.cm-tooltip-autocomplete')) return; // it closes the suggestions first
   else if (e.key === 'Escape' && active?.compare) run = closeCompare;
   else if (e.key === 'Escape' && resting === 'settings') run = closePrefs;
   else if (e.key === 'Escape' && leftOver && !paletteOpen() && resting === 'files') run = () => { restLeft(); view.focus(); };
   else if (e.key === 'Escape' && zen && !document.querySelector('.cm-panel')) run = toggleZen;
   // Nothing open: just start typing, and it's a new note.
   else if (!active && !ctrl && !e.altKey && e.key.length === 1 && !leftEl.contains(e.target)) newFile();
+  if (run && paletteOpen()) run = fromBox(e, k, run);
   if (run) { e.preventDefault(); e.stopPropagation(); run(); }
 }, true);
+// The box on the left page has the focus. Keys about files and pages still work from there. Keys that change the words don't,
+// since you can't see what they'd do, and Esc and the arrows belong to the box.
+function fromBox(e, k, run) {
+  const plain = e.ctrlKey && !e.shiftKey;
+  if (k === 'escape' || k === 'f9' || (plain && 'jki'.includes(k)) || (plain && !paletteIdle() && 'np'.includes(k))) return null;
+  if (k === 's' || k === 'b' || '=+-0'.includes(k)) return run;
+  return () => { closePalette(); run(); };
+}
 
 window.addEventListener('wheel', e => {
   if (e.ctrlKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1 : -1); }
@@ -2871,6 +2925,7 @@ window.addEventListener('wheel', e => {
 document.addEventListener('palette-closed', () => {
   hidePeek();
   peeks.clear();
+  peeked = null; // another app may change it before the next look
   const at = document.activeElement, stayed = at === document.body || (leftEl.contains(at) && !$('#palette').contains(at));
   if (leftOver && resting === 'files' && !stayed) leftOver = false;
   layoutLeft();

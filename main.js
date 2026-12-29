@@ -548,6 +548,7 @@ async function searchFiles(files, query, loose) {
   const out = [];
   for (const f of files) {
     if (id !== searchId) return null;
+    if (loose && /^[\\/]{2}/.test(f)) continue; // as you type: a network drive that's away would hold up everything else
     let buf;
     try {
       const st = await fs.promises.stat(f);
@@ -560,7 +561,7 @@ async function searchFiles(files, query, loose) {
     for (let i = 0; i < lines.length; i++) {
       const hits = match(lines[i]);
       if (!hits) continue;
-      out.push({ path: f, line: i + 1, hits, text: lines[i].slice(0, 2000) });
+      out.push({ path: f, line: i + 1, hits, ...matcher.around(lines[i], hits) });
       if (out.length >= 300) return out;
     }
   }
@@ -579,7 +580,15 @@ async function fileHead(p) {
     let buf = Buffer.alloc(Math.min(st.size, 4000));
     await h.read(buf, 0, buf.length, 0);
     // Stop at a whole line, so half a letter at the cut doesn't throw off the encoding.
-    if (st.size > buf.length) { const wide = buf[0] === 0xff || buf[0] === 0xfe, end = buf.lastIndexOf(10); if (!wide && end > 0) buf = buf.subarray(0, end); }
+    if (st.size > buf.length && buf[0] !== 0xff && buf[0] !== 0xfe) {
+      let end = buf.lastIndexOf(10);
+      if (end <= 0) { // one long line: step back over the last letter instead
+        end = buf.length;
+        while (end > buf.length - 3 && (buf[end - 1] & 0xc0) === 0x80) end--;
+        if (buf[end - 1] >= 0xc0) end--;
+      }
+      buf = buf.subarray(0, end);
+    }
     const r = decode(buf);
     return { path: p, mtime: st.mtimeMs, text: r.binary ? '' : r.content.replace(/\r\n?/g, '\n') };
   } catch (err) {

@@ -66,7 +66,7 @@ function show(got, added = false) {
   const wasIdle = idle;
   idle = !got;
   pending = !!got?.pending;
-  const at = added ? sel : 0;
+  const at = added ? sel : input.value ? 0 : Math.max(0, (got || []).findIndex(i => i.current));
   items = (got || []).slice(0, 300);
   sel = Math.min(at, Math.max(0, items.length - 1));
   render();
@@ -112,7 +112,7 @@ function render() {
   let group = null, file = null;
   items.forEach((it, i) => {
     if (it.group && it.group !== group) { group = it.group; file = null; list.append(head('group', it.group)); }
-    if (it.file && it.file !== file) { file = it.file; list.append(head('from', span('', it.file), span('state', it.state || ''))); }
+    if (it.file && (it.from ?? it.file) !== file) { file = it.from ?? it.file; list.append(head('from', span('', it.file), span('state', it.state || ''))); }
     const li = document.createElement('li');
     if (i === sel) li.className = 'sel';
     if (it.line) { li.classList.add('words'); li.append(span('l', it.line)); }
@@ -145,6 +145,9 @@ function choose(i) {
   closePalette(false);
   it.run();
 }
+
+// Take the row that's picked out, for a click on the page it's showing.
+export const takePicked = () => { if (open && !idle) choose(sel); };
 
 function goBack() {
   const back = onBack;

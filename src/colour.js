@@ -35,8 +35,8 @@ export function readable(colour, pages, want = 4.5) {
 }
 
 const SYNTAX = {
-  light: { string: '#7c5a12', number: '#8a4b16', function: '#2d5878', type: '#6b4a86' },
-  dark: { string: '#d3bb82', number: '#dda77c', function: '#a9c4d8', type: '#c4aedb' },
+  light: { string: '#3a6b45', number: '#843a6a', function: '#2d5878', type: '#6b4a86' },
+  dark: { string: '#a5c9a0', number: '#dba3c6', function: '#a9c4d8', type: '#c4aedb' },
 };
 
 // Every colour the app uses, from one paper and one ink. No ink means the words' own black or white.
@@ -65,6 +65,8 @@ export function palette(paper, ink) {
     'syn-comment': towards(5.8),
   };
   for (const [k, c] of Object.entries(syn)) out[`syn-${k}`] = readable(c, pages);
+  out.amber = readable(dark ? '#f0a24b' : '#b15209', pages);
+  out.danger = readable(dark ? '#ff7a66' : '#c4321e', pages);
   return out;
 }
 

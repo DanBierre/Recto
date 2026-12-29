@@ -1,7 +1,9 @@
 // Find, on the left page. CodeMirror does the searching; this is Recto's own set of controls, with every match listed under them.
 import { SearchQuery, setSearchQuery, getSearchQuery, findNext, findPrevious, replaceNext, replaceAll, closeSearchPanel } from '@codemirror/search';
 import { EditorView, runScopeHandlers } from '@codemirror/view';
+import { undo, redo } from '@codemirror/commands';
 import { snippet } from './util.js';
+import matcher from '../match.js';
 
 const SLICE = 500000;
 const MOST = 10000; // 5,000 matches, two ends each: counting stops here, so one letter in a huge log doesn't hold up typing
@@ -12,6 +14,9 @@ const el = (tag, props = {}, ...kids) => {
   e.append(...kids);
   return e;
 };
+
+let last = null;
+export const lastFind = () => last; // so the next file you look in starts with the same words
 
 export function findPanel(view) {
   let query = getSearchQuery(view.state), timer = 0;
@@ -38,6 +43,7 @@ export function findPanel(view) {
 
   function commit() {
     const next = new SearchQuery({ search: find.value, replace: swap.value, caseSensitive: on(matchCase), wholeWord: on(whole), regexp: on(regexp), literal: !on(regexp) });
+    last = next;
     if (!next.eq(query)) { query = next; view.dispatch({ effects: setSearchQuery.of(next) }); }
     recount();
   }
@@ -71,7 +77,7 @@ export function findPanel(view) {
       listed = key;
       hits.textContent = '';
       for (let i = 0; i < n; i += 2) {
-        const from = found[i], to = found[i + 1], line = doc.lineAt(from), s = snippet(line.text.slice(0, 4000), [[from - line.from, Math.min(to, line.to) - line.from]], 70);
+        const from = found[i], to = found[i + 1], line = doc.lineAt(from), hit = [from - line.from, Math.min(to, line.to) - line.from], { text, skip } = matcher.around(line.text, [hit]), s = snippet(text, [[hit[0] - skip, hit[1] - skip]], 70);
         const words = el('span', { className: 't' }), a = s.hits[0] ?? 0, b = (s.hits.at(-1) ?? -1) + 1;
         words.append(s.text.slice(0, a), el('b', { textContent: s.text.slice(a, b) }), s.text.slice(b));
         const row = el('button', { type: 'button', className: 'row' }, el('span', { className: 'l', textContent: line.number }), words);
@@ -91,7 +97,7 @@ export function findPanel(view) {
     const { from, to } = view.state.selection.main;
     let at = 0;
     for (let i = 0; i < found.length && !at; i += 2) if (found[i] === from && found[i + 1] === to) at = i / 2 + 1;
-    count.textContent = !query.search ? '' : bad ? 'Not a working pattern' : !total ? (counted ? 'No matches' : 'Searching…')
+    count.textContent = !query.search ? '' : bad ? "That pattern doesn't work" : !total ? (counted ? 'No matches' : 'Searching…')
       : `${at ? `${at} of ` : ''}${total.toLocaleString()}${!counted || found.length >= MOST ? '+' : ''}${at ? '' : total === 1 ? ' match' : ' matches'}`;
     find.classList.toggle('none', bad || (!!query.search && counted && !total));
     list(at);
@@ -113,11 +119,14 @@ export function findPanel(view) {
   const dom = el('div', { className: 'cm-search' },
     find, swap,
     el('div', { className: 'group' }, matchCase, whole, regexp),
-    el('div', { className: 'group' }, button('Replace', 'Enter, in the second box', () => replaceNext(view)), button('Replace all', '', () => replaceAll(view))),
+    el('div', { className: 'group' }, button('Replace', 'Enter in the "Replace with" box', () => replaceNext(view)), button('Replace all', '', () => replaceAll(view))),
     el('div', { className: 'group tally' }, count, button('Previous', 'Shift+Enter', () => findPrevious(view)), button('Next', 'Enter', () => findNext(view)), close),
     hits);
   dom.addEventListener('keydown', e => {
     if (runScopeHandlers(view, e, 'search-panel')) return e.preventDefault();
+    // On a button, undo means the words: Replace all is the thing you'd want back.
+    const k = e.ctrlKey && !e.altKey && e.key.toLowerCase();
+    if ((k === 'z' || k === 'y') && !e.target.matches('input')) { e.preventDefault(); return void (k === 'y' || e.shiftKey ? redo : undo)(view); }
     if (e.key !== 'Enter' || e.isComposing) return;
     if (e.target === find) { e.preventDefault(); (e.shiftKey ? findPrevious : findNext)(view); }
     if (e.target === swap) { e.preventDefault(); replaceNext(view); }

@@ -77,10 +77,10 @@ const fresh = StateField.define({
 const highlight = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.definitionKeyword, t.operatorKeyword, t.tagName], color: 'var(--syn-keyword)' },
   { tag: [t.string, t.special(t.string), t.inserted, t.character], color: 'var(--syn-string)' },
-  { tag: [t.number, t.bool, t.null, t.atom, t.unit], color: 'var(--syn-number)' },
+  { tag: [t.number, t.bool, t.null, t.unit], color: 'var(--syn-number)' },
   { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: 'var(--syn-function)' },
   { tag: [t.typeName, t.className, t.namespace, t.annotation, t.self, t.changed], color: 'var(--syn-type)' },
-  { tag: [t.propertyName, t.attributeName], color: 'var(--syn-property)' },
+  { tag: [t.propertyName, t.attributeName, t.atom], color: 'var(--syn-property)' },
   { tag: [t.constant(t.name), t.standard(t.name), t.color], color: 'var(--syn-number)' },
   { tag: [t.operator, t.escape, t.regexp, t.punctuation, t.separator, t.bracket], color: 'var(--syn-operator)' },
   { tag: [t.comment, t.meta], color: 'var(--syn-comment)', fontStyle: 'italic' },
