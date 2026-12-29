@@ -1,6 +1,7 @@
 // The quick note: a small page of its own, so it opens at once and doesn't need the rest of Recto.
 // A plain text box is enough here. The words live in the main process's quick.json until Recto has them as a tab.
 import { nextListMark, readStack } from './util.js';
+import { isColour, isDarkPaper, ownColours } from './colour.js';
 
 const api = window.recto;
 const $ = s => document.querySelector(s);
@@ -72,10 +73,12 @@ window.addEventListener('keydown', e => {
   if (run) { e.preventDefault(); run(); }
 });
 
-function dress({ dark, tone, font, fontSize, spellcheck }) {
+function dress({ dark, tone, paper, ink, font, fontSize, spellcheck }) {
   const root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light';
   root.dataset.tone = tone;
+  if (isColour(paper)) root.dataset.theme = isDarkPaper(paper) ? 'dark' : 'light';
+  ownColours(root, { paper, ink });
   root.style.setProperty('--font-read', readStack(font));
   root.style.setProperty('--font-size', fontSize + 'px');
   note.spellcheck = spellcheck;

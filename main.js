@@ -61,12 +61,13 @@ function writeJson(file, data) {
 
 // First-paint colours; the renderer sends the real ones from its CSS once it loads.
 const START = {
+  mono: [{ bg: '#fafafa', fg: '#464646' }, { bg: '#161616', fg: '#b0b0b0' }],
   warm: [{ bg: '#f5f2eb', fg: '#5f5a51' }, { bg: '#151413', fg: '#b0a99d' }],
-  cool: [{ bg: '#fbfbfc', fg: '#5d6370' }, { bg: '#111317', fg: '#a3a9b5' }],
   sage: [{ bg: '#f1f3ec', fg: '#59614f' }, { bg: '#121512', fg: '#a2ab9c' }],
   rose: [{ bg: '#f8f1ef', fg: '#6b5a58' }, { bg: '#161218', fg: '#ad9fae' }],
 };
-const startColours = (dark, tone) => (START[tone] || START.warm)[dark ? 1 : 0];
+const ownPaper = c => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '');
+const startColours = (dark, tone, paper) => { const c = (START[tone] || START.mono)[dark ? 1 : 0]; return ownPaper(paper) ? { ...c, bg: paper } : c; };
 
 // Bring Recto's window up, or open one if there's only the icon by the clock.
 function showMain() {
@@ -82,7 +83,7 @@ function createWindow() {
   // A saved position on a monitor that's gone would open the window out of reach.
   if (b.x != null && !screen.getAllDisplays().some(({ workArea: w }) => b.x + 100 > w.x && b.x < w.x + w.width - 100 && b.y >= w.y - 20 && b.y < w.y + w.height - 50)) { delete b.x; delete b.y; }
   const dark = settings.theme === 'dark' || (settings.theme !== 'light' && nativeTheme.shouldUseDarkColors);
-  const c = startColours(dark, settings.tone);
+  const c = startColours(dark, settings.tone, settings.paper);
   win = new BrowserWindow({
     width: b.width || 1100,
     height: b.height || 760,
@@ -189,15 +190,15 @@ const keepQuick = next => { try { const r = quickStore.save(next); if (r !== tru
 function quickLook() {
   const s = readJson(settingsFile, {});
   const dark = s.theme === 'dark' || (s.theme !== 'light' && nativeTheme.shouldUseDarkColors);
-  return { dark, tone: s.tone || 'warm', font: s.font || 'serif', fontSize: s.fontSize || 14, spellcheck: s.spellcheck !== false };
+  return { dark, tone: s.tone || 'mono', paper: s.paper || '', ink: s.ink || '', font: s.font || 'serif', fontSize: s.fontSize || 14, spellcheck: s.spellcheck !== false };
 }
 
 function makeQuick() {
-  const { dark, tone } = quickLook();
+  const { dark, tone, paper } = quickLook();
   quickWin = new BrowserWindow({
     width: 480, height: 300, minWidth: 360, minHeight: 190, show: false,
     frame: false, alwaysOnTop: true, skipTaskbar: true, minimizable: false, maximizable: false, fullscreenable: false,
-    title: 'Quick note', icon: path.join(__dirname, 'assets', 'icon.ico'), backgroundColor: startColours(dark, tone).bg,
+    title: 'Quick note', icon: path.join(__dirname, 'assets', 'icon.ico'), backgroundColor: startColours(dark, tone, paper).bg,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
   });
   const w = quickWin;

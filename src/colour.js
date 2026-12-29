@@ -67,3 +67,14 @@ export function palette(paper, ink) {
   for (const [k, c] of Object.entries(syn)) out[`syn-${k}`] = readable(c, pages);
   return out;
 }
+
+// Dress a page in someone's own paper and ink. With neither picked, the stylesheet's colours stand.
+export function ownColours(root, { paper, ink }) {
+  const names = Object.keys(palette('#ffffff', ''));
+  for (const n of names) root.style.removeProperty('--' + n);
+  if (!isColour(paper) && !isColour(ink)) return;
+  const page = isColour(paper) ? paper : getComputedStyle(root).getPropertyValue('--page').trim();
+  const p = palette(page, ink);
+  // Only an ink of your own: the rest of the set stays as it is.
+  for (const n of isColour(paper) ? names : ['ink', 'syn-keyword']) root.style.setProperty('--' + n, p[n]);
+}

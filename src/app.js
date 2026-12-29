@@ -11,6 +11,7 @@ import { foldGutter, ensureSyntaxTree } from '@codemirror/language';
 import { LANGUAGES, languageLabel } from './languages.js';
 import { openPalette, closePalette, paletteOpen, refreshPalette } from './palette.js';
 import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack } from './util.js';
+import { isColour, isDarkPaper, ownColours } from './colour.js';
 import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv, formatJson, bodyHtml, PAGE } from './export.js';
 
 const api = window.recto;
@@ -25,7 +26,7 @@ const emptyEl = $('#empty');
 // ---------- state ----------
 let settings = {
   theme: 'system', fontSize: 14, wrap: false, lineNums: true, sidebar: false, preview: false,
-  folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'warm',
+  folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'mono', paper: '', ink: '',
   layout: 'classic', prevLayout: 'classic', font: 'serif', proseLineNums: false, startBlank: false,
   history: true, quickNote: true, background: false, autoUpdate: true,
   keepDrafts: true, measure: true, quietMarks: true, webImages: false,
@@ -1241,6 +1242,7 @@ function setSetting(key, value) {
 }
 
 function isDark() {
+  if (isColour(settings.paper)) return isDarkPaper(settings.paper);
   return settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
 }
 
@@ -1289,6 +1291,7 @@ function applySettings() {
   zen = settings.layout === 'focus';
   root.dataset.theme = dark ? 'dark' : 'light';
   root.dataset.tone = settings.tone;
+  ownColours(root, settings);
   root.style.setProperty('--font-read', readStack(settings.font));
   root.style.setProperty('--font-code', codeStack(settings.codeFont));
   document.body.classList.toggle('layout-page', settings.layout === 'page');
@@ -1587,10 +1590,11 @@ function convert(fn, ext, d = active) {
 }
 
 // ---------- theme picker ----------
-const TONES = [['warm', 'Paper', 'Ink'], ['cool', 'Cloud', 'Slate'], ['sage', 'Sage', 'Forest'], ['rose', 'Rose', 'Plum']];
+const TONES = [['mono', 'White', 'Black'], ['warm', 'Paper', 'Ink'], ['sage', 'Sage', 'Forest'], ['rose', 'Rose', 'Plum']];
 const themesEl = $('#themes');
 
 function openThemes() {
+  renderOwn();
   const grid = themesEl.querySelector('.swatches');
   grid.textContent = '';
   const dark = isDark();
@@ -1598,7 +1602,7 @@ function openThemes() {
     ['light', 'dark'].forEach((theme, i) => {
       const b = document.createElement('button');
       b.className = 'swatch';
-      if (settings.tone === tone && dark === (theme === 'dark')) b.classList.add('current');
+      if (!settings.paper && settings.tone === tone && dark === (theme === 'dark')) b.classList.add('current');
       const page = document.createElement('span');
       page.className = 'sample';
       // The tokens go on the sample only, so the label keeps the dialog's colours.
@@ -1619,8 +1623,9 @@ function openThemes() {
 }
 
 function pickTheme(tone, theme) {
-  Object.assign(settings, { tone, theme });
-  api.saveSettings({ tone, theme });
+  // A ready-made set replaces your own colours.
+  Object.assign(settings, { tone, theme, paper: '', ink: '' });
+  api.saveSettings({ tone, theme, paper: '', ink: '' });
   applySettings();
   themesEl.close();
 }
@@ -1633,6 +1638,22 @@ themesEl.querySelector('.follow').addEventListener('click', () => {
   setSetting('theme', settings.theme === 'system' ? (isDark() ? 'dark' : 'light') : 'system');
   openThemes();
 });
+// Any paper, any ink. The picker shows the colour in use, so there's always something to start from.
+function renderOwn() {
+  const css = getComputedStyle(document.documentElement);
+  for (const key of ['paper', 'ink']) themesEl.querySelector(`[name=${key}]`).value = isColour(settings[key]) ? settings[key] : css.getPropertyValue(key === 'paper' ? '--page' : '--ink').trim();
+  themesEl.querySelector('.reset').disabled = !settings.paper && !settings.ink;
+}
+let ownTimer = 0;
+themesEl.querySelector('.own').addEventListener('input', e => {
+  settings[e.target.name] = e.target.value;
+  applySettings();
+  themesEl.querySelector('.reset').disabled = false;
+  // Dragging in the picker sends a colour for every step, so the file is written when it settles.
+  clearTimeout(ownTimer);
+  ownTimer = setTimeout(() => api.saveSettings({ paper: settings.paper, ink: settings.ink }), 250);
+});
+themesEl.querySelector('.reset').addEventListener('click', () => { pickTheme(settings.tone, settings.theme); openThemes(); });
 themesEl.addEventListener('close', () => { if (active) view.focus(); });
 
 // ---------- settings panel ----------
@@ -2450,6 +2471,7 @@ function openWelcome() {
 (async () => {
   const st = await api.loadState();
   settings = { ...settings, ...st.settings };
+  if (!TONES.some(([t]) => t === settings.tone)) settings.tone = 'mono'; // Cloud and Slate became White and Black in 1.0
   systemDark = st.systemDark;
   $('#version').textContent = 'v' + st.version;
   applySettings();

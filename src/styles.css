@@ -3,16 +3,16 @@
 @import '@fontsource/ibm-plex-mono/400-italic.css';
 
 :root, [data-tone] {
-  --page: #fbfbfc;
-  --surface: #ffffff;
-  --surface-2: #f2f3f5;
-  --line: #e3e5ea;
-  --line-strong: #cdd1d8;
-  --text: #15171c;
-  --text-2: #5d6370;
-  --text-3: #6b717d;
-  --text-4: #a4a9b3; /* decoration only: too pale for words */
-  --ink: #2747d1;
+  --page: #fafafa;
+  --surface: #f7f7f7;
+  --surface-2: #eeeeee;
+  --line: #dcdcdc;
+  --line-strong: #b9b9b9;
+  --text: #191919;
+  --text-2: #464646;
+  --text-3: #5a5a5a;
+  --text-4: #a0a0a0; /* decoration only: too pale for words */
+  --ink: #191919;
   --pine: #1e8169;
   --teal: #0e7490;
   --amber: #b15209;
@@ -26,32 +26,33 @@
   --shadow: 0 8px 28px rgb(15 20 30 / 0.12), 0 1px 3px rgb(15 20 30 / 0.06);
 
   --syn-keyword: var(--ink);
-  --syn-string: var(--pine);
-  --syn-number: var(--amber);
-  --syn-function: var(--teal);
-  --syn-type: var(--violet);
-  --syn-property: #3d4452;
+  --syn-string: #7c5a12;
+  --syn-number: #8a4b16;
+  --syn-function: #2d5878;
+  --syn-type: #6b4a86;
+  --syn-property: #414141;
   --syn-operator: var(--text-2);
-  --syn-comment: #6e737d;
+  --syn-comment: #5a5a5a;
 
   --font-mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, monospace;
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-size: 14px;
   --bar: 38px;
   color-scheme: light;
+  --left: #f1f1f1;
 }
 
 [data-theme='dark'] {
-  --page: #111317;
-  --surface: #16191e;
-  --surface-2: #1c2026;
-  --line: #262a31;
-  --line-strong: #3a3f48;
-  --text: #eceef2;
-  --text-2: #a3a9b5;
-  --text-3: #858b97;
-  --text-4: #50555f;
-  --ink: #8ea3ff;
+  --page: #161616;
+  --surface: #1c1c1c;
+  --surface-2: #222222;
+  --line: #323232;
+  --line-strong: #535353;
+  --text: #ececec;
+  --text-2: #b0b0b0;
+  --text-3: #949494;
+  --text-4: #6a6a6a;
+  --ink: #ececec;
   --pine: #34c29e;
   --teal: #2fb8d0;
   --amber: #f0a24b;
@@ -59,13 +60,19 @@
   --danger: #ff7a66;
   --active-line: color-mix(in srgb, var(--text) 3%, transparent);
   --shadow: 0 10px 32px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.3);
-  --syn-property: #c5cad4;
-  --syn-comment: #7d838d;
+  --syn-property: #b9b9b9;
+  --syn-comment: #949494;
   color-scheme: dark;
+  --left: #121212;
+  --syn-string: #d3bb82;
+  --syn-number: #dda77c;
+  --syn-function: #a9c4d8;
+  --syn-type: #c4aedb;
 }
 
 /* Warm paper: off-white stock, sumi-ish ink, a vermilion accent. */
 [data-tone='warm'] {
+  --left: #eeeae1;
   --page: #f5f2eb;
   --surface: #fbf9f4;
   --surface-2: #ece8df;
@@ -84,6 +91,7 @@
   --syn-comment: #726d62;
 }
 [data-tone='warm'][data-theme='dark'] {
+  --left: #121110;
   --page: #151413;
   --surface: #1b1a18;
   --surface-2: #22201d;
@@ -104,6 +112,7 @@
 
 /* Sage: pale green-grey stock with a moss accent. Forest is its night version. */
 [data-tone='sage'] {
+  --left: #e9ece3;
   --page: #f1f3ec;
   --surface: #f8f9f4;
   --surface-2: #e6e9df;
@@ -122,6 +131,7 @@
   --syn-comment: #686e61;
 }
 [data-tone='sage'][data-theme='dark'] {
+  --left: #0f120f;
   --page: #121512;
   --surface: #171b17;
   --surface-2: #1d221d;
@@ -142,6 +152,7 @@
 
 /* Rose: blush paper with a raspberry accent. Plum is its night version. */
 [data-tone='rose'] {
+  --left: #f1e9e6;
   --page: #f8f1ef;
   --surface: #fcf8f7;
   --surface-2: #efe6e3;
@@ -160,6 +171,7 @@
   --syn-comment: #776a68;
 }
 [data-tone='rose'][data-theme='dark'] {
+  --left: #120f14;
   --page: #161218;
   --surface: #1c171e;
   --surface-2: #231d26;
@@ -847,3 +859,12 @@ body.quick { grid-template-rows: 34px minmax(0, 1fr) auto; background: var(--sur
 .quick .hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
 .quick .btn kbd { font-size: 10px; letter-spacing: 0; text-transform: none; }
 .quick .go { color: var(--ink); border-color: var(--ink); }
+
+/* any paper, any ink */
+#themes .own { display: flex; align-items: center; gap: 20px; margin-top: 18px; }
+#themes .own h3 { margin: 0 auto 0 0; font: inherit; color: var(--text-2); }
+#themes .own label { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+#themes input[type='color'] { width: 34px; height: 24px; padding: 2px; border: 1px solid var(--line-strong); border-radius: 6px; background: none; cursor: pointer; }
+#themes input[type='color']::-webkit-color-swatch-wrapper { padding: 0; }
+#themes input[type='color']::-webkit-color-swatch { border: 0; border-radius: 3px; }
+#themes .reset:disabled { opacity: .45; cursor: default; }
