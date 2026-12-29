@@ -21,13 +21,15 @@ export function mix(a, b, t) {
 export const isDarkPaper = paper => contrast(paper, '#ffffff') > contrast(paper, '#000000');
 const pole = paper => (isDarkPaper(paper) ? '#ffffff' : '#000000');
 
-// Move a colour towards black or white, only as far as it takes to read on the paper.
-export function readable(colour, paper, want = 4.5) {
-  if (contrast(colour, paper) >= want) return colour;
-  const end = pole(paper);
+// Move a colour towards black or white, only as far as it takes to read on every page given.
+export function readable(colour, pages, want = 4.5) {
+  pages = [pages].flat();
+  const reads = c => pages.every(p => contrast(c, p) >= want);
+  if (reads(colour)) return colour;
+  const end = pole(pages[0]);
   for (let t = 0.02; t < 1; t += 0.02) {
     const c = mix(colour, end, t);
-    if (contrast(c, paper) >= want) return c;
+    if (reads(c)) return c;
   }
   return end;
 }
@@ -42,10 +44,10 @@ export function palette(paper, ink) {
   const end = pole(paper), dark = isDarkPaper(paper), syn = SYNTAX[dark ? 'dark' : 'light'];
   const shaded = mix(paper, '#000000', dark ? 0.18 : 0.035);
   const left = contrast(shaded, end) < 4.6 ? paper : shaded; // a mid grey has no contrast to spare
-  const hard = dark ? paper : left; // the page where words stand out least
-  const towards = want => readable(paper, hard, want);
+  const pages = [paper, left];
+  const towards = want => readable(paper, pages, want);
   const text = towards(15);
-  const accent = isColour(ink) ? readable(ink, hard) : text;
+  const accent = isColour(ink) ? readable(ink, pages) : text;
   const out = {
     page: paper,
     surface: mix(paper, dark ? '#ffffff' : end, dark ? 0.025 : 0.012),
@@ -62,6 +64,6 @@ export function palette(paper, ink) {
     'syn-property': towards(9),
     'syn-comment': towards(5.8),
   };
-  for (const [k, c] of Object.entries(syn)) out[`syn-${k}`] = readable(c, hard);
+  for (const [k, c] of Object.entries(syn)) out[`syn-${k}`] = readable(c, pages);
   return out;
 }
