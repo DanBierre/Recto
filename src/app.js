@@ -1648,7 +1648,7 @@ const PREFS = [
     ['trimOnSave', 'Trim spaces at line ends on save'], ['saveOnBlur', 'Save when Recto loses focus'], ['history', 'Keep earlier versions'], ['keepDrafts', 'Keep closed drafts for 30 days'],
   ]],
   ['Windows', [['quickNote', 'Quick note with Ctrl+Alt+N, over any app'], ['background', 'Always ready: start with Windows, stay next to the clock']]],
-  ['Online', [['autoUpdate', 'Check for updates when Recto starts'], ['webImages', 'Show pictures from the web in Preview']]],
+  ['Online', [['autoUpdate', 'Check for updates'], ['webImages', 'Show pictures from the web in Preview']]],
 ];
 let clearArmed = false;
 let quickNoteOk = true;

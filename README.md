@@ -61,10 +61,11 @@ Recto is free and [MIT licensed](LICENSE).
   </tr>
 </table>
 
-The first time it runs, Recto asks a few quick questions (theme, layout, font, right-click menu, desktop shortcut). You can skip them, and change any of it later.
+The first time it runs, Recto asks a few quick questions (theme, layout, font, right-click menu, desktop shortcut, starting with Windows). You can skip them, and change any of it later.
 
 ## What it does
 
+- **Quick note.** Press `Ctrl+Alt+N` in any app and a small note opens over the top. `Esc` tucks it away, `Ctrl+Enter` copies it all, and it turns up as a tab in Recto. It saves itself. Let Recto start with Windows and it's always ready, or leave that off and it works while Recto's open
 - Tabs that come back after a restart, unsaved ones included
 - Syntax highlighting for the usual languages
 - **Print, or export to PDF, a web page, a Word document or plain text.** Click **Export** at the top right, or press `Ctrl+Shift+E`
@@ -98,7 +99,7 @@ Most of these came from people's gripes about the editors they already use. Rect
 
 - **No AI, no account.** It's a text editor. There's nothing to sign in to and nothing trying to finish your sentences.
 - **No licence pop-ups or update nags.** It's free, and it won't interrupt you to say so.
-- **Sends nothing but an update check.** No telemetry, no crash reports. When Recto starts it asks GitHub if there's a newer version, and downloads it if there is. It installs when you close Recto. That's the only trip it makes, and you can turn it off in Settings. Pictures from the web don't load in Preview unless you switch them on. Your words stay on your computer.
+- **Sends nothing but an update check.** No telemetry, no crash reports. When Recto starts it asks GitHub if there's a newer version, and downloads it if there is. It installs when you close Recto. If you let Recto wait next to the clock, it asks once a day too, and installs while nothing's on screen. That's the only trip it makes, and you can turn it off in Settings. Pictures from the web don't load in Preview unless you switch them on. Your words stay on your computer.
 - **Quiet notes instead of pop-ups.** Saved, exported, reloaded: a small note shows in the corner and fades. Nothing to click away.
 - **No clutter.** No toolbars, no ribbon, no minimap. Focus mode (`F11`) hides the rest too.
 - **Settings you can type.** Press `Ctrl+Shift+P` and type what you want to change. There's one small Settings panel too, on `Ctrl+,`.
@@ -112,6 +113,7 @@ Most of these came from people's gripes about the editors they already use. Rect
 
 | Keys | Does |
 | --- | --- |
+| `Ctrl+Alt+N` | Quick note, from any app |
 | `Ctrl+P` | Go to file |
 | `Ctrl+Shift+P` | Commands |
 | `Ctrl+G` / `Ctrl+R` | Go to line / symbol |
