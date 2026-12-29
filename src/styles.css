@@ -428,8 +428,11 @@ body.over #left { position: fixed; inset: 0 auto 0 0; width: min(340px, 88vw); z
 #titlebar button { -webkit-app-region: no-drag; }
 /* Centred words: the head and foot start where they do. */
 body.centred :is(#titlebar, #status) { padding-left: max(44px, calc((100% - 40 * var(--font-size) - 46px) / 2 + 28px)); }
-#show-left { display: none; margin-left: -22px; }
+#show-left { display: none; }
 body.shut #show-left { display: inline-flex; }
+body.shut #titlebar { padding-left: 22px; }
+body.shut:not(.centred) #status { padding-left: 28px; }
+body.shut.centred #status { padding-left: max(28px, calc((100% - 40 * var(--font-size) - 46px) / 2 + 28px)); }
 #where { flex: 0 1 auto; min-width: 0; margin-right: auto; padding: 6px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 13px; transition: color .2s; }
 body.shut #where { padding-left: 10px; }
 #where:hover { color: var(--text); }
@@ -490,7 +493,8 @@ body.with-preview .turn { right: 50%; }
   color: var(--text-3); font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums;
   overflow: hidden;
 }
-#status div { display: flex; gap: 18px; }
+#status div { display: flex; gap: 18px; flex: none; }
+#status div:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; }
 #status button { transition: color .2s; }
 #status button:hover { color: var(--text); }
 #status .warn { color: var(--amber); }
@@ -578,6 +582,8 @@ body.layout-page .cm-activeLine { background: transparent; }
 .compare-body .cm-merge-b .cm-changedLine { background: color-mix(in srgb, var(--pine) 10%, transparent); }
 .compare-body .cm-merge-a .cm-changedText, .compare-body .cm-deletedChunk .cm-deletedText { background: color-mix(in srgb, var(--danger) 24%, transparent); }
 .compare-body .cm-merge-b .cm-changedText { background: color-mix(in srgb, var(--pine) 24%, transparent); }
+.compare-body .cm-merge-b .cm-changedLineGutter { background: var(--pine); }
+.compare-body .cm-merge-a .cm-changedLineGutter { background: var(--danger); }
 .compare-body .cm-merge-spacer { background: var(--active-line); }
 .compare-body .cm-collapsedLines { background: var(--surface-2); color: var(--text-2); font: 14px var(--font-ui); }
 #viewer.viewer-pdf iframe { width: 100%; height: 100%; border: 0; display: block; }

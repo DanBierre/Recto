@@ -287,9 +287,9 @@ function buildTabs(names) {
     tab.append(close);
     tab.addEventListener('mousedown', e => {
       if (e.button === 1) { e.preventDefault(); if (!d.pinned) closeDoc(d); }
-      // Not on the ×: activate() rebuilds the list, which would drop the × before its click lands.
-      else if (e.button === 0 && !e.target.closest('.close') && !on) { e.preventDefault(); turnTo(d); }
     });
+    // On click, not mousedown: a press that turns into a drag moves the file up or down the list instead.
+    if (!on) tab.addEventListener('click', () => turnTo(d));
     tab.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === tab) { e.preventDefault(); turnTo(d); } });
     tab.addEventListener('contextmenu', e => { e.preventDefault(); tabMenu(d, e.clientX, e.clientY); });
     tab.addEventListener('dragstart', e => { e.dataTransfer.setData('recto/tab', String(d.id)); e.dataTransfer.effectAllowed = 'move'; });
@@ -494,15 +494,16 @@ function goSide(to) {
   renderSide();
 }
 function toggleLeft() {
-  if (leftOver) return restLeft();
-  if (zen || !hasRoom()) return bringLeft();
-  setSetting('leftHidden', !settings.leftHidden);
+  if (leftOver) restLeft();
+  else if (zen || !hasRoom()) bringLeft();
+  else setSetting('leftHidden', !settings.leftHidden);
+  if (active && !leftShown()) view.focus(); // the button you pressed may have gone with it
 }
 document.addEventListener('palette-open', bringLeft);
 document.addEventListener('palette-idle', () => { hidePeek(); renderSide(); });
 document.addEventListener('palette-nothing', hidePeek);
 document.addEventListener('palette-wanted', () => openGoTo());
-document.addEventListener('palette-down', () => tabsEl.parentElement.querySelector('.card')?.focus());
+document.addEventListener('palette-down', () => tabsEl.parentElement.querySelector('.card:not(.active)')?.focus());
 document.addEventListener('find-open', () => { resting = 'find'; bringLeft(); });
 document.addEventListener('find-closed', () => { if (resting !== 'find') return; resting = 'files'; restLeft(); });
 $('#recent').addEventListener('keydown', e => {
@@ -1280,7 +1281,8 @@ function openGoTo(prefix = '') {
   const startScroll = active && view.scrollDOM.scrollTop;
   const startDoc = active;
   const restore = () => {
-    if (active && active === startDoc) {
+    // Clicked or moved somewhere else: leave the cursor where they put it.
+    if (active && active === startDoc && $('#palette').contains(document.activeElement)) {
       view.dispatch({ selection: startSel });
       view.scrollDOM.scrollTop = startScroll;
       view.focus();
@@ -1666,7 +1668,7 @@ function pickFont(key) {
       if (typed && !installed.some(n => n.toLowerCase() === typed.toLowerCase()) && hasFont(typed)) names.unshift(typed);
       const row = (label, value) => ({
         label, detail: keep === value ? 'current' : '', font: value ? stack(value) : undefined,
-        preview: () => show(value), run: () => setSetting(key, value),
+        preview: () => show(value), run: () => { setSetting(key, value); if (resting === 'settings') renderPrefs(); },
       });
       const list = names.map(n => row(n, n));
       if (!typed) list.unshift(row(code ? 'Recto default' : 'Serif (Recto default)', code ? '' : 'serif'));
@@ -2869,7 +2871,8 @@ window.addEventListener('wheel', e => {
 document.addEventListener('palette-closed', () => {
   hidePeek();
   peeks.clear();
-  if (leftOver && resting === 'files' && $('#palette').contains(document.activeElement)) leftOver = false;
+  const at = document.activeElement, stayed = at === document.body || (leftEl.contains(at) && !$('#palette').contains(at));
+  if (leftOver && resting === 'files' && !stayed) leftOver = false;
   layoutLeft();
   renderSide();
   if (document.activeElement !== document.body && !$('#palette').contains(document.activeElement)) return;
@@ -2902,7 +2905,9 @@ function openWelcome() {
   if (settings.startBlank && !st.opened) newFile();
   else if (!settings.setupDone && !docs.length) openWelcome();
   if (!active) activate(null);
+  renderSide();
   document.body.classList.add('ready');
+  if (active && !$('#editor').hidden) view.focus(); // a hidden page can't take the focus, so ask again now
   if (st.lost) lostNote(st.lost);
   api.quickReady();
   if (!settings.setupDone) openSetup();
