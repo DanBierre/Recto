@@ -65,8 +65,8 @@ export function palette(paper, ink) {
     'syn-comment': towards(5.8),
   };
   for (const [k, c] of Object.entries(syn)) out[`syn-${k}`] = readable(c, pages);
-  out.amber = readable(dark ? '#f0a24b' : '#b15209', pages);
-  out.danger = readable(dark ? '#ff7a66' : '#c4321e', pages);
+  out.pine = out['syn-string']; // added lines, and the warnings: the same green and plum as the code
+  out.danger = out['syn-number'];
   return out;
 }
 

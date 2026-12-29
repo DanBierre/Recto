@@ -143,11 +143,11 @@ function choose(i) {
   if (!it) { wantsFirst = pending; return; } // Enter before the first answer: take it when it comes
   done = true;
   closePalette(false);
-  it.run();
+  return it.run();
 }
 
 // Take the row that's picked out, for a click on the page it's showing.
-export const takePicked = () => { if (open && !idle) choose(sel); };
+export const takePicked = () => (open && !idle ? choose(sel) : null);
 
 function goBack() {
   const back = onBack;

@@ -235,24 +235,25 @@ export function sizeLabel(bytes) {
 
 // A saved copy's time: 'Today 14:32', 'Yesterday 09:05', '3 Dec 14:32', '3 Dec 2025 14:32'.
 export function whenLabel(time, now = new Date()) {
-  const t = new Date(time), p = n => String(n).padStart(2, '0');
-  const clock = `${p(t.getHours())}:${p(t.getMinutes())}`;
+  const t = new Date(time);
   const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(now) - day(t)) / 864e5);
-  if (days === 0) return `Today ${clock}`;
-  if (days === 1) return `Yesterday ${clock}`;
+  if (days === 0) return `Today ${clock(time)}`;
+  if (days === 1) return `Yesterday ${clock(time)}`;
   const month = t.toLocaleString('en-GB', { month: 'short' });
-  return `${t.getDate()} ${month}${t.getFullYear() === now.getFullYear() ? '' : ' ' + t.getFullYear()} ${clock}`;
+  return `${t.getDate()} ${month}${t.getFullYear() === now.getFullYear() ? '' : ' ' + t.getFullYear()} ${clock(time)}`;
 }
 
 const dayStart = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 const daysAgo = (time, now) => Math.round((dayStart(now) - dayStart(new Date(time))) / 864e5);
 
+export const clock = (time, t = new Date(time)) => `${t.getHours() % 12 || 12}:${String(t.getMinutes()).padStart(2, '0')} ${t.getHours() < 12 ? 'am' : 'pm'}`;
+
 // A short 'when' for a list: '2:14 pm', 'yesterday', 'Thu', '3 Dec', '3 Dec 2025'.
 export function agoLabel(time, now = new Date()) {
   if (!time) return '';
   const t = new Date(time), days = daysAgo(time, now);
-  if (days <= 0) return `${t.getHours() % 12 || 12}:${String(t.getMinutes()).padStart(2, '0')} ${t.getHours() < 12 ? 'am' : 'pm'}`;
+  if (days <= 0) return clock(time);
   if (days === 1) return 'yesterday';
   if (days < 7) return t.toLocaleString('en-GB', { weekday: 'short' });
   return `${t.getDate()} ${t.toLocaleString('en-GB', { month: 'short' })}${t.getFullYear() === now.getFullYear() ? '' : ' ' + t.getFullYear()}`;

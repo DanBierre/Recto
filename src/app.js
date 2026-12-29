@@ -1,5 +1,5 @@
 import { Text, Compartment } from '@codemirror/state';
-import { undo, redo, isolateHistory } from '@codemirror/commands';
+import { undo, redo, isolateHistory, copyLineDown } from '@codemirror/commands';
 import { MergeView, diff } from '@codemirror/merge';
 import { openSearchPanel, closeSearchPanel, searchPanelOpen, getSearchQuery, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { lastFind } from './find.js';
@@ -13,7 +13,7 @@ import { LANGUAGES, languageLabel } from './languages.js';
 import { openPalette, closePalette, paletteOpen, paletteIdle, paletteKind, refreshPalette, takePicked } from './palette.js';
 import { drawPage, turnPage } from './page.js';
 import matcher from '../match.js';
-import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack, agoLabel, dayGroup, firstWords, snippet } from './util.js';
+import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack, agoLabel, clock, dayGroup, firstWords, snippet } from './util.js';
 import { isColour, isDarkPaper, ownColours } from './colour.js';
 import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv, formatJson, bodyHtml, PAGE } from './export.js';
 
@@ -159,8 +159,8 @@ function toggleWrap() {
   scheduleSession();
 }
 
-function newDoc({ path = null, text = '', lang, saved, eol = '\r\n', encoding = 'utf8', bom = false, mtime = 0, title = null, selection, wrap } = {}) {
-  const d = { id: nextId++, path, title, eol, encoding, bom, mtime, scroll: 0 };
+function newDoc({ path = null, text = '', lang, saved, eol = '\r\n', encoding = 'utf8', bom = false, mtime = 0, title = null, selection, wrap, table } = {}) {
+  const d = { id: nextId++, path, title, eol, encoding, bom, mtime, table, scroll: 0 };
   d.lang = lang || languageFor(path || title, text);
   // Prose wraps by default; code follows the setting. Alt+Z flips it per tab.
   d.wrap = wrap ?? (PROSE.has(d.lang) || settings.wrap);
@@ -417,7 +417,7 @@ async function renderDays() {
     const rows = it.text.split('\n', 40), title = it.draft && (it.draft.title || noteName(rows) || 'untitled');
     const el = card({
       cls: 'past', name: it.path ? basename(it.path) : title, tip: it.path || 'A note you closed without saving. Kept for 30 days',
-      words: it.draft ? 'Closed draft' : firstWords(rows) || nearby(it.path), when: agoLabel(it.time),
+      words: it.draft ? 'Closed draft' : firstWords(rows) || nearby(it.path), when: g === 'Yesterday' ? clock(it.time) : agoLabel(it.time), // the heading has said the day
       lines: linesIn(it.text), code: !PROSE.has(it.draft ? it.draft.lang || 'text' : languageFor(it.path, it.text)),
     });
     const go = () => { if (leftOver) restLeft(); if (it.draft) openDraft(it.draft); else openPath(it.path); $('#recent').scrollTop = 0; };
@@ -566,7 +566,15 @@ const peekEl = $('#peek'), spot = new Compartment(), peeks = new Map();
 let peekView = null, peeked = null, peekRound = 0;
 // A click on the page being shown opens it. The scrollbar still scrolls.
 peekEl.addEventListener('mousedown', e => { if (e.target.closest('.cm-content')) e.stopPropagation(); e.preventDefault(); }, true);
-peekEl.addEventListener('click', () => takePicked());
+peekEl.addEventListener('click', async e => {
+  if (e.target.closest('.cm-content') === null) return;
+  const at = peekView.posAtCoords({ x: e.clientX, y: e.clientY }, false), size = peekView.state.doc.length;
+  await takePicked();
+  // The cursor goes where you clicked. With the found word selected instead, the next key would wipe it.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (active && !showsViewer(active) && view.state.doc.length === size) { view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) }); view.focus(); }
+  }));
+});
 async function peek({ doc, path, draft, line = 0, hits = [] }) {
   const round = ++peekRound;
   let text, lang, name, key;
@@ -626,14 +634,16 @@ async function closeEach(list) {
 
 // Recto's own question box. Answers 0 save, 1 the other choice, 2 cancel; Esc counts as cancel.
 const unsavedEl = $('#unsaved');
-function ask(question, name, detail, save, no) {
+// With two answers that come to the same thing, `two` leaves Cancel out. Esc still means it.
+function ask(question, name, detail, save, no, two = false) {
   const [before, after] = question.split('*');
   unsavedEl.querySelector('.q').replaceChildren(before, Object.assign(document.createElement('em'), { textContent: name }), after);
   unsavedEl.querySelector('.d').textContent = detail;
   unsavedEl.querySelector('.go').textContent = save;
   unsavedEl.querySelector('[value=no]').textContent = no;
+  unsavedEl.querySelector('[value=cancel]').hidden = two;
   return new Promise(resolve => {
-    unsavedEl.addEventListener('close', () => resolve({ save: 0, no: 1 }[unsavedEl.returnValue] ?? 2), { once: true });
+    unsavedEl.addEventListener('close', () => { backToWords(); resolve({ save: 0, no: 1 }[unsavedEl.returnValue] ?? 2); }, { once: true });
     unsavedEl.returnValue = '';
     unsavedEl.showModal();
     unsavedEl.querySelector('.go').focus();
@@ -659,7 +669,7 @@ async function closeDoc(d, { ask: asking = true } = {}) {
         const text = textOf(d).toString();
         draft = await api.keepDraft({ title: d.path ? basename(d.path) : d.title, lang: d.lang, text });
         // Promised for 30 days, but too long to keep or the disk said no: ask again rather than drop it.
-        if (!draft && text.trim() && (await ask('Close * for good?', docName(d), "Recto couldn't keep a copy of this one, so its unsaved words would be lost.", 'Keep it open', 'Close it')) !== 1) return false;
+        if (!draft && text.trim() && (await ask('Close * for good?', docName(d), "Recto couldn't keep a copy of this one, so its unsaved words would be lost.", 'Keep it open', 'Close it', true)) !== 1) return false;
       }
     } finally { d.closing = false; }
   }
@@ -746,7 +756,7 @@ async function openPath(p, { focus = true, line, asText = false } = {}) {
     d.near = dirname(p);
     flash('Text from the Word file. Save it wherever you like');
   } else {
-    d = newDoc({ path: p, text: r.content.replace(/\r\n?/g, '\n'), eol: detectEol(r.content), encoding: r.encoding, bom: r.bom, mtime: r.mtime });
+    d = newDoc({ path: p, table: r.content.trim() ? undefined : false, text: r.content.replace(/\r\n?/g, '\n'), eol: detectEol(r.content), encoding: r.encoding, bom: r.bom, mtime: r.mtime });
     if (mixedEol(r.content)) toast(`${basename(p)} has mixed or old Mac line endings. Recto will save it as ${d.eol === '\r\n' ? 'Windows (CRLF)' : 'Unix (LF)'} throughout.`);
   }
   // Like Sublime: an empty untitled tab gets replaced by the file you open.
@@ -845,6 +855,7 @@ async function save(d = active, { as = false, quiet = false, force = false } = {
   renderTabs();
   renderStatus();
   scheduleSession();
+  if (toastAbout === d) $('#toast').hidden = true;
   flash('Saved');
   return true;
 }
@@ -879,7 +890,7 @@ async function reloadFromDisk(d, { force = false, exact = false } = {}) {
       d.missing = true;
       renderTabs();
       renderStatus();
-      toast(`${docName(d)} was deleted outside Recto. Saving will put it back.`);
+      toast(`${docName(d)} was deleted outside Recto. Saving will put it back.`, d);
     }
     return;
   }
@@ -897,7 +908,7 @@ async function reloadFromDisk(d, { force = false, exact = false } = {}) {
     d.changedOnDisk = true;
     renderTabs();
     renderStatus();
-    toast(changedNote(d));
+    toast(changedNote(d), d);
     return;
   }
   const text = r.content.replace(/\r\n?/g, '\n');
@@ -921,7 +932,7 @@ async function reloadFromDisk(d, { force = false, exact = false } = {}) {
 // "Reload from disk", asked for by hand.
 async function takeFromDisk(d = active) {
   if (!d?.path) return;
-  if (isEdited(d) && (await ask('Reload *?', docName(d), 'The version on disk replaces your unsaved changes. Ctrl+Z brings them back.', 'Reload', 'Keep mine')) !== 0) return;
+  if (isEdited(d) && (await ask('Reload *?', docName(d), 'The version on disk replaces your unsaved changes. Ctrl+Z brings them back.', 'Reload', 'Keep mine', true)) !== 0) return;
   await reloadFromDisk(d, { force: true });
 }
 
@@ -1022,7 +1033,7 @@ window.addEventListener('beforeunload', e => {
   if (saveSession() || closeAnyway || !docs.some(isDirty)) return;
   e.preventDefault(); // stay open: this window has the only copy
   if (unsavedEl.open) return;
-  ask('Close * anyway?', 'Recto', "Recto can't keep your unsaved notes right now. The disk may be full. Save them first, or they'll be lost.", 'Keep it open', 'Close it')
+  ask('Close * anyway?', 'Recto', "Recto can't keep your unsaved notes right now. The disk may be full. Save them first, or they'll be lost.", 'Keep it open', 'Close it', true)
     .then(r => { if (r === 1) { closeAnyway = true; window.close(); } });
 });
 
@@ -1164,8 +1175,10 @@ function flash(text) {
 }
 
 let toastTimer = 0;
-function toast(text) {
+let toastAbout = null; // the file a message is about, so it goes once that's sorted
+function toast(text, about = null) {
   const t = $('#toast');
+  toastAbout = about;
   t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
@@ -1449,6 +1462,7 @@ const COMMAND_GROUPS = {
     ['Sort lines (case sensitive)', '', () => lines(ls => [...ls].sort())],
     ['Sort lines (Z to A)', '', () => lines(ls => [...ls].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))],
     ['Reverse lines', '', () => lines(ls => [...ls].reverse())],
+    ['Duplicate line', 'Ctrl+Shift+D', () => canEdit() && copyLineDown(view)],
     ['Remove duplicate lines', '', () => lines(ls => [...new Set(ls)])],
     ['Remove blank lines', '', () => lines(ls => ls.filter(l => l.trim()))],
     ['Shuffle lines', '', () => lines(ls => ls.map(l => [Math.random(), l]).sort((a, b) => a[0] - b[0]).map(x => x[1]))],
@@ -1794,6 +1808,7 @@ function renderViewer() {
     const img = new Image();
     img.src = fileUrl(d.path) + '?v=' + d.mtime;
     img.alt = docName(d);
+    img.addEventListener('error', () => img.replaceWith(Object.assign(document.createElement('p'), { className: 'none', textContent: "Recto can't show this picture. The file may be damaged." })));
     viewerEl.append(img);
   } else if (d.view === 'pdf') {
     const f = document.createElement('iframe');
@@ -1883,6 +1898,8 @@ async function openHistory(d = active) {
   if (!d || d.view) return;
   if (!d.path) return flash('Save the file first to see its history');
   const list = await api.historyList(d.path);
+  // The newest copy is usually the file as it stands, and comparing that shows nothing.
+  try { if (list.length && (await api.historyRead(d.path, list[0].file)).replace(/\r\n?/g, '\n') === textOf(d).toString()) list.shift(); } catch {}
   if (!list.length) return flash('No earlier versions yet');
   openPalette({
     placeholder: `History of ${docName(d)}`,
@@ -2864,7 +2881,8 @@ const chordKeys = {
 };
 
 window.addEventListener('keydown', e => {
-  if (document.querySelector('dialog[open]')) return;
+  // Behind a question box nothing changes, not even with Ctrl+Z, which Windows would send to the words all the same.
+  if (document.querySelector('dialog[open]')) { if (e.ctrlKey && /^[zy]$/i.test(e.key) && !e.target.matches('input, textarea')) e.preventDefault(); return; }
   if (!menuEl.hidden) { menuKey(e); if (e.defaultPrevented || ['Shift', 'Control', 'Alt', 'ContextMenu'].includes(e.key)) return; }
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey || e.metaKey;
@@ -2935,6 +2953,16 @@ document.addEventListener('palette-closed', () => {
 });
 
 emptyEl.addEventListener('click', newFile);
+
+// A click on one of the page's buttons gives the cursor back to the words, so you can carry on typing. Tab and Enter keep their place.
+function backToWords() {
+  setTimeout(() => {
+    const at = document.activeElement;
+    if ((at === document.body || at?.matches('button')) && active && !$('#editor').hidden && menuEl.hidden && !paletteOpen() && !document.querySelector('dialog[open]')) view.focus();
+  });
+}
+// By the path the click took: some buttons are drawn again by their own click, so the old one has left the page by now.
+document.addEventListener('click', e => { if (e.detail && e.composedPath().some(n => n.matches?.('#tools, #status, #side, .two, #show-left, #brand'))) backToWords(); });
 
 // ---------- start ----------
 function openWelcome() {
