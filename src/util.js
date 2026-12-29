@@ -26,6 +26,16 @@ export function relativeTo(root, p) {
   return p;
 }
 
+// The relative address of folder `to` for a page saved in folder `from`: '' for the same one, null when there's no way across (another disk).
+export function relUrl(from, to) {
+  const parts = p => { const [, root, rest] = /^([a-z]:|\\\\[^\\]+\\[^\\]+)?(.*)$/i.exec(p); return [root || '', ...rest.split('\\').filter(Boolean)]; };
+  const a = parts(from), b = parts(to);
+  let same = 0;
+  while (same < a.length && same < b.length && a[same].toLowerCase() === b[same].toLowerCase()) same++;
+  if (!same) return null;
+  return '../'.repeat(a.length - same) + b.slice(same).map(s => encodeURIComponent(s) + '/').join('');
+}
+
 // Sublime-style fuzzy match: every query char must appear in order.
 // Scores reward consecutive runs, word starts and matches in the file name.
 export function fuzzy(query, text) {

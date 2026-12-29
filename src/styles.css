@@ -302,6 +302,12 @@ kbd { font: 11px var(--font-mono); color: var(--text-3); }
 #tools button { -webkit-app-region: no-drag; }
 #tools button.on { color: var(--ink); border-color: var(--ink); }
 #tools svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* A small window: the buttons shrink to their pictures, so the tab you're in still has room for its name. */
+@media (max-width: 599px) {
+  #tools { gap: 4px; padding: 0 6px; }
+  #tools button { gap: 0; padding: 0 6px; font-size: 0; }
+  #tablist { margin: 0 2px; }
+}
 #chord {
   align-self: center;
   margin: 0 10px;
@@ -450,6 +456,7 @@ body.with-preview #preview { border-left: 1px solid var(--line); }
 #status button:hover { color: var(--text); background: var(--surface-2); }
 #status .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 #status .warn { color: var(--amber); }
+@media (max-width: 599px) { #status .spare { display: none; } } /* the file's name matters more */
 
 /* ---------- palette ---------- */
 #palette {

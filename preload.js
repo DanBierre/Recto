@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('recto', {
   setTheme: colours => ipcRenderer.invoke('window:theme', colours),
   setupShell: choice => ipcRenderer.invoke('setup:shell', choice),
   readFile: (p, opts) => ipcRenderer.invoke('file:read', p, opts),
-  writeFile: (p, content, encoding, bom, expect) => ipcRenderer.invoke('file:write', p, content, encoding, bom, expect),
+  writeFile: (p, content, encoding, bom, expect, was) => ipcRenderer.invoke('file:write', p, content, encoding, bom, expect, was),
   saveImage: (notePath, bytes, name) => ipcRenderer.invoke('image:save', notePath, bytes, name),
   historyList: p => ipcRenderer.invoke('history:list', p),
   historyRead: (p, file) => ipcRenderer.invoke('history:read', p, file),

@@ -32,8 +32,8 @@ const first = app.requestSingleInstanceLock();
 if (!first) app.quit();
 let listening = false; // true once the page has asked for its state, so it can hear 'open-files'
 
-app.on('second-instance', (_e, argv) => {
-  const files = filesFromArgv(argv);
+app.on('second-instance', (_e, argv, cwd) => {
+  const files = filesFromArgv(argv, cwd);
   // Opening several files from Explorer starts a Recto for each, faster than the first one can get ready. Hold on to them.
   if (!listening) pendingFiles.push(...files);
   if (!win) return;
@@ -42,9 +42,9 @@ app.on('second-instance', (_e, argv) => {
   if (files.length && listening) win.webContents.send('open-files', files);
 });
 
-function filesFromArgv(argv) {
-  // Skip the exe (and "." when run with `electron .`), keep real files.
-  return argv.slice(1).filter(a => !a.startsWith('-') && a !== '.' && fs.existsSync(a)).map(a => path.resolve(a));
+function filesFromArgv(argv, cwd = process.cwd()) {
+  // Skip the exe (and "." when run with `electron .`), keep real files. A bare name means the folder it was typed in.
+  return argv.slice(1).filter(a => a && !a.startsWith('-') && a !== '.').map(a => path.resolve(cwd, a)).filter(p => fs.existsSync(p));
 }
 
 function readJson(file, fallback) {
@@ -113,7 +113,7 @@ function createWindow() {
   win.on('close', () => {
     const s = readJson(settingsFile, {});
     s.bounds = { ...win.getNormalBounds(), maximized: win.isMaximized() };
-    writeJson(settingsFile, s);
+    try { writeJson(settingsFile, s); } catch {} // a full disk costs the window's place, nothing more
   });
   win.on('closed', () => { win = null; });
 }
@@ -168,13 +168,40 @@ ipcMain.handle('quicknote:status', () => globalShortcut.isRegistered(QUICK_NOTE)
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 // ---------- state ----------
-ipcMain.handle('state:load', () => {
+// The tabs from last time. Only a missing file means there were none. One that's damaged, or held by another program,
+// still has your words in it, so it's copied aside before anything is written over it.
+let unread = false; // true while the old one couldn't be read or copied
+function setAside() {
+  const copy = path.join(userDir, `session-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`);
+  try { fs.copyFileSync(sessionFile, copy); } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+    unread = false; // it's gone, so there's nothing left to protect
+    return null;
+  }
+  unread = false;
+  return copy;
+}
+async function loadSession() {
+  for (let tries = 1; ; tries++) {
+    let raw;
+    try { raw = fs.readFileSync(sessionFile, 'utf8'); } catch (err) {
+      if (err.code === 'ENOENT') return {};
+      if (tries < 10) { await new Promise(done => setTimeout(done, 150)); continue; } // a virus scan or a backup: it'll let go
+    }
+    if (raw !== undefined) try { return { session: JSON.parse(raw) }; } catch {}
+    unread = true;
+    try { return { lost: setAside() }; } catch { return {}; }
+  }
+}
+
+ipcMain.handle('state:load', async () => {
+  const { session, lost } = await loadSession();
   const files = pendingFiles;
   pendingFiles = [];
   listening = true;
   return {
     settings: readJson(settingsFile, {}),
-    session: readJson(sessionFile, null),
+    session, lost,
     files,
     systemDark: nativeTheme.shouldUseDarkColors,
     version: app.getVersion(),
@@ -202,7 +229,11 @@ ipcMain.handle('setup:shell', async (_e, { menu, desktop }) => {
 });
 
 ipcMain.on('session:saveSync', (e, session) => {
-  try { writeJson(sessionFile, session); e.returnValue = true; } catch { e.returnValue = false; }
+  try {
+    const copy = unread ? setAside() : null;
+    writeJson(sessionFile, session);
+    e.returnValue = copy || true;
+  } catch { e.returnValue = false; }
 });
 
 ipcMain.handle('window:theme', (_e, { bg, fg }) => {
@@ -223,6 +254,15 @@ nativeTheme.on('updated', () => win?.webContents.send('system-theme', nativeThem
 
 // ---------- files ----------
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
+
+function readError(err) {
+  switch (err.code) {
+    case 'ENOENT': return 'File not found.';
+    case 'EBUSY': return 'another program is using it.';
+    case 'EPERM': case 'EACCES': return "Windows won't let Recto open it.";
+    default: return err.message;
+  }
+}
 
 // `asText` opens a picture that's really text (an .svg you're editing) as text. `encoding` is the one to expect (see decode).
 function readFile(p, { asText = false, encoding, exact } = {}) {
@@ -245,7 +285,7 @@ function readFile(p, { asText = false, encoding, exact } = {}) {
   } catch (err) {
     // The whole drive or server being away isn't the same as the file being deleted.
     const away = !fs.existsSync(path.parse(p).root);
-    return { path: p, away, missing: err.code === 'ENOENT' && !away, error: away ? "its drive isn't connected." : err.code === 'ENOENT' ? 'File not found.' : err.message };
+    return { path: p, away, missing: err.code === 'ENOENT' && !away, error: away ? "its drive isn't connected." : readError(err) };
   }
 }
 
@@ -281,7 +321,7 @@ ipcMain.handle('image:save', (_e, notePath, bytes, name) => {
 
 // `expect` is the file's time when Recto last read or wrote it. If that has moved on, another program has saved since:
 // say so and write nothing.
-ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect) => {
+ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect, was) => {
   try {
     if (expect) {
       let now = null;
@@ -292,7 +332,7 @@ ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect) => {
     // Text that Windows-1252 can't hold gets saved as UTF-8 rather than lost.
     if (!buf) { encoding = 'utf8'; bom = false; buf = encode(content, encoding, bom); }
     const keep = readJson(settingsFile, {}).history !== false;
-    if (keep) keepOriginal(histRoot, p); // what's on disk now, before we replace it
+    if (keep) keepOriginal(histRoot, p, was); // what's on disk now, before we replace it
     writeAtomic(p, buf);
     // Keep a copy for local history after the save returns; never fail or slow the save.
     setImmediate(() => { try { if (keep) addVersion(histRoot, p, content); } catch {} });

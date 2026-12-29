@@ -39,6 +39,9 @@ function looksJapanese(text) {
 // The standard's first level: about 3,000 kanji in daily use.
 const everyday = c => { const lead = table('sjis').get(c)?.[0]; return lead >= 0x88 && lead <= 0x97; };
 
+const wide = (buf, as) => (as === 'utf16le' ? buf : swapped(buf)).toString('utf16le');
+const mostlyKana = s => (s.match(/[\u3040-\u30ff]/g) || []).length * 2 > s.length;
+
 // Returns { content, encoding, bom } or { binary: true }. `as` is the encoding this file was last read or saved in:
 // it settles anything a guess could get wrong, but gives way when the file has clearly become UTF-8 since.
 // With `exact`, the person just picked it, so it's used whatever the bytes say.
@@ -46,10 +49,12 @@ function decode(buf, as, exact = false) {
   if (as && !exact) {
     const now = buf[0] === 0xff || buf[0] === 0xfe ? '' : buf.includes(0) ? null : strict(buf, 'utf-8');
     if (utf8Bom(buf) || (now && /[^\0-\x7f]/.test(now))) as = undefined;
+    // Plain letters read as UTF-16 are rare kanji and nonsense. Only a page of kana can pass for both.
+    else if (now && as.startsWith('utf16') && !mostlyKana(wide(buf, as))) as = undefined;
     else if ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)) as = undefined;
   }
   if (as === 'utf16le' || as === 'utf16be') {
-    const text = (as === 'utf16le' ? buf : swapped(buf)).toString('utf16le');
+    const text = wide(buf, as);
     return { content: text.replace(/^\ufeff/, ''), encoding: as, bom: text[0] === '\ufeff' };
   }
   if (as) return { content: new TextDecoder(WEB[as] || (as === 'cp1252' ? 'windows-1252' : 'utf-8')).decode(buf), encoding: as, bom: as === 'utf8' && utf8Bom(buf) };
