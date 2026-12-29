@@ -1,33 +1,35 @@
-import { Text } from '@codemirror/state';
+import { Text, Compartment } from '@codemirror/state';
 import { undo, redo, isolateHistory } from '@codemirror/commands';
 import { MergeView, diff } from '@codemirror/merge';
-import { openSearchPanel } from '@codemirror/search';
+import { openSearchPanel, closeSearchPanel, searchPanelOpen, setSearchQuery, SearchQuery } from '@codemirror/search';
 import {
   EditorState, EditorView, EditorSelection, extensions, language, wrapping, gutters, indentation, indentExtension,
-  spelling, whitespace, marks, spellExt, whitespaceExt, marksExt, languageSetup, referenceExtensions,
+  spelling, whitespace, marks, spellExt, whitespaceExt, marksExt, languageSetup, referenceExtensions, clearFresh,
 } from './editor.js';
-import { lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
+import { lineNumbers, highlightActiveLineGutter, Decoration } from '@codemirror/view';
 import { foldGutter, ensureSyntaxTree } from '@codemirror/language';
 import { LANGUAGES, languageLabel } from './languages.js';
-import { openPalette, closePalette, paletteOpen, refreshPalette } from './palette.js';
-import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack } from './util.js';
+import { openPalette, closePalette, paletteOpen, paletteIdle, paletteKind, refreshPalette } from './palette.js';
+import { drawPage, turnPage } from './page.js';
+import matcher from '../match.js';
+import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack, agoLabel, dayGroup, firstWords, snippet } from './util.js';
 import { isColour, isDarkPaper, ownColours } from './colour.js';
 import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv, formatJson, bodyHtml, PAGE } from './export.js';
 
 const api = window.recto;
 const $ = s => document.querySelector(s);
 const tabsEl = $('#tabs');
-const tabListBtn = $('#tablist');
 const statusEl = $('#status');
 const sidebarEl = $('#sidebar');
 const previewEl = $('#preview');
 const emptyEl = $('#empty');
+const paneEl = $('#pane');
 
 // ---------- state ----------
 let settings = {
-  theme: 'system', fontSize: 14, wrap: false, lineNums: true, sidebar: false, preview: false,
-  folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'mono', paper: '', ink: '',
-  layout: 'classic', prevLayout: 'classic', font: 'serif', proseLineNums: false, startBlank: false,
+  theme: 'system', fontSize: 17, wrap: false, lineNums: true, leftHidden: false, where: 'recent', preview: false, turn: true,
+  folder: null, recent: [], recentAt: {}, recentFolders: [], usedCommands: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'mono', paper: '', ink: '',
+  layout: 'classic', prevLayout: 'classic', font: 'sans', proseLineNums: false, startBlank: false,
   history: true, quickNote: true, background: false, autoUpdate: true,
   keepDrafts: true, measure: true, quietMarks: true, webImages: false,
 };
@@ -51,11 +53,11 @@ Hey, thanks for giving it a go. This is a normal note, so type over it, save it 
 
 ## A few things to try
 
-- **Preview** at the top right shows this note as a printed page. Or press \`Ctrl+Shift+M\`.
-- **Export** saves it as a PDF, a web page, a Word document or plain text. You can print from there too.
-- \`Ctrl+P\` finds a file in an open folder.
-- \`Ctrl+Shift+P\` opens the list of commands. Every setting is in there, so type what you want to change.
-- \`F11\` hides everything but the page.
+- The **left page** has everything in it. Click a file to turn to it, or a heading to jump there.
+- \`Ctrl+P\` finds a file by its name, or by any words you wrote in it. The arrow keys show you each one before you open it.
+- \`Ctrl+Shift+P\` has all the commands, so type what you want to do.
+- **Preview** at the top right shows this note as a printed page, and **Export** saves it as a PDF, a web page or a Word document.
+- \`Ctrl+B\` hides the left page while you're not typing in a note, and \`F11\` hides everything but the words.
 
 That's about it. Have fun.
 `;
@@ -89,7 +91,10 @@ function setSplit(d) {
 function renderSplit() {
   if (splitDoc && !docs.includes(splitDoc)) splitDoc = null;
   const on = !!splitDoc && !!active && !showsViewer(active) && !active.view;
-  $('#pane').classList.toggle('split', on);
+  paneEl.classList.toggle('split', on);
+  document.body.classList.toggle('with-split', on);
+  layoutLeft();
+  lineUp();
   renderTools();
   sideEl.hidden = !on;
   if (!on) return;
@@ -164,9 +169,17 @@ function newDoc({ path = null, text = '', lang, saved, eol = '\r\n', encoding = 
   return d;
 }
 
+const turns = d => !!d && !d.compare && d.view !== 'pdf';
 function activate(d, { focus = true } = {}) {
+  hidePeek();
+  if (restored && settings.turn && d !== active && turns(d) && turns(active)) turnPage(paneEl, docs.indexOf(d) > docs.indexOf(active), () => show(d, focus));
+  else show(d, focus);
+}
+
+function show(d, focus) {
   const was = active;
   if (was && was !== d) {
+    if (searchPanelOpen(view.state)) closeSearchPanel(view); // Find belongs to the page you had it open on
     was.state = view.state;
     was.scroll = view.scrollDOM.scrollTop;
   }
@@ -183,7 +196,6 @@ function activate(d, { focus = true } = {}) {
   renderSplit();
   // Focus only once the editor is visible, or the first file from the welcome screen gets no cursor.
   if (d && focus && !$('#editor').hidden) view.focus();
-  if (!d) renderRecent();
   renderTabs();
   renderStatus();
   renderSidebar();
@@ -195,38 +207,90 @@ function gutterExt(d) {
   return lineNumsFor(d) ? [lineNumbers(), highlightActiveLineGutter(), foldGutter({ openText: '⌄', closedText: '›' })] : [];
 }
 
+// The Open list on the left page: the file you're in at the top with what's inside it, then the others.
+let tabsKey = '';
 function renderTabs() {
   document.title = active ? `${docName(active)} · Recto` : 'Recto';
-  tabsEl.textContent = '';
   const names = docs.map(docName);
-  for (const d of docs) {
-    const tab = document.createElement('div');
-    tab.className = 'tab' + (d === active ? ' active' : '') + (isDirty(d) ? ' dirty' : '') + (d.pinned ? ' pinned' : '');
+  // Typing calls this on every key, so nothing is rebuilt until something you can see has changed.
+  const key = JSON.stringify(docs.map((d, i) => [d.id, names[i], isDirty(d), !!d.pinned, d === active, stale(d), d.path, d.mtime, d === active ? '' : wordsOf(d)]));
+  if (key !== tabsKey) {
+    tabsKey = key;
+    buildTabs(names);
+    renderWhere();
+    renderEdges();
+    renderDays();
+  }
+  scheduleMap();
+}
+const stale = d => !!(d.changedOnDisk || d.missing);
+
+// The first line of a file worth showing, kept until its text changes.
+function wordsOf(d) {
+  if (d.view) return d.view === 'pdf' ? 'PDF' : 'Picture';
+  const doc = textOf(d);
+  if (d.words?.doc !== doc) d.words = { doc, text: firstWords(doc.iterLines(1, Math.min(30, doc.lines + 1)), d.path || d.title ? '' : docName(d)) };
+  return d.words.text;
+}
+
+// One row of the list: the file's little page, its name, a line about it, and when.
+function card({ cls = '', name, words, when, tip, big = false, pinned = false, lines, code }) {
+  const el = document.createElement('div');
+  el.className = 'card ' + cls;
+  el.title = tip || name;
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  const page = document.createElement('span');
+  page.className = 'mini' + (pinned ? ' ribbon' : '');
+  const canvas = document.createElement('canvas');
+  Object.assign(canvas.dataset, big ? { w: 84, h: 112 } : { w: 36, h: 48 });
+  page.append(canvas);
+  if (lines) drawPage(canvas, lines, { code, ...pen() });
+  const about = document.createElement('span');
+  about.className = 'about';
+  const n = document.createElement('span'), w = document.createElement('span'), t = document.createElement('span');
+  n.className = 'name'; w.className = 'words'; t.className = 'when';
+  n.textContent = name; w.textContent = words; t.textContent = when;
+  about.append(n, w);
+  el.append(page, about, t);
+  return el;
+}
+const linesOf = doc => ({ count: doc.lines, at: n => doc.line(n).text });
+const linesIn = text => { const l = text.split('\n'); return { count: l.length, at: n => l[n - 1] }; };
+let inkNow = null; // the colour and font the little pages are drawn in; cleared when the look changes
+const pen = () => (inkNow ??= { colour: getComputedStyle(document.documentElement).getPropertyValue('--text').trim(), font: getComputedStyle(document.body).fontFamily });
+
+function buildTabs(names) {
+  const focused = tabsEl.contains(document.activeElement) && document.activeElement.dataset.id;
+  tabsEl.textContent = '';
+  if (docs.length > (active ? 1 : 0)) tabsEl.append(Object.assign(document.createElement('h3'), { textContent: 'Open' }));
+  docs.forEach((d, i) => {
+    const on = d === active, twin = d.path && names.filter(n => n === names[i]).length > 1;
+    const folder = d.path ? basename(dirname(d.path)) || dirname(d.path) : '';
+    const tab = card({
+      cls: 'tab' + (on ? ' active' : '') + (isDirty(d) ? ' dirty' : '') + (d.pinned ? ' pinned' : '') + (stale(d) ? ' stale' : ''),
+      name: names[i], big: on, pinned: d.pinned, tip: d.path,
+      // Two files with the same name: the folder tells them apart, so it goes before the words.
+      words: on ? [d.path ? `In ${folder}` : 'Not saved yet', d.pinned && 'pinned'].filter(Boolean).join(', ') : twin ? `${folder} · ${wordsOf(d)}` : wordsOf(d),
+      when: isDirty(d) ? 'Not saved' : d.path ? agoLabel(d.mtime) : '',
+      lines: d.view ? null : linesOf(textOf(d)), code: !PROSE.has(d.lang),
+    });
+    tab.dataset.id = d.id;
     tab.draggable = true;
-    tab.title = d.path || docName(d);
-    const name = document.createElement('span');
-    name.className = 'name';
-    name.textContent = docName(d);
-    tab.append(name);
-    // Two tabs with the same name: show the parent folder to tell them apart.
-    if (d.path && names.filter(n => n === docName(d)).length > 1) {
-      const hint = document.createElement('span');
-      hint.className = 'hint';
-      hint.textContent = basename(dirname(d.path));
-      tab.append(hint);
-    }
-    if (d.changedOnDisk || d.missing) tab.classList.add('stale');
+    if (on) tab.setAttribute('aria-current', 'page');
     const close = document.createElement('button');
     close.className = 'close';
     close.tabIndex = -1;
-    close.setAttribute('aria-label', 'Close tab');
+    close.title = 'Close (Ctrl+W)';
+    close.setAttribute('aria-label', `Close ${names[i]}`);
     close.addEventListener('click', e => { e.stopPropagation(); if (!d.pinned) closeDoc(d); });
     tab.append(close);
     tab.addEventListener('mousedown', e => {
       if (e.button === 1) { e.preventDefault(); if (!d.pinned) closeDoc(d); }
-      // Not on the ×: activate() rebuilds the tabs, which would drop the × before its click lands.
-      else if (e.button === 0 && !e.target.closest('.close')) activate(d);
+      // Not on the ×: activate() rebuilds the list, which would drop the × before its click lands.
+      else if (e.button === 0 && !e.target.closest('.close') && !on) { e.preventDefault(); turnTo(d); }
     });
+    tab.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target === tab) { e.preventDefault(); turnTo(d); } });
     tab.addEventListener('contextmenu', e => { e.preventDefault(); tabMenu(d, e.clientX, e.clientY); });
     tab.addEventListener('dragstart', e => { e.dataTransfer.setData('recto/tab', String(d.id)); e.dataTransfer.effectAllowed = 'move'; });
     tab.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('recto/tab')) { e.preventDefault(); e.stopPropagation(); } });
@@ -241,25 +305,287 @@ function renderTabs() {
       renderTabs();
       scheduleSession();
     });
+    if (on && !d.view) {
+      // The band shows what's on screen. Click anywhere on the little page to go there.
+      const page = tab.querySelector('.mini');
+      page.append(Object.assign(document.createElement('i'), { className: 'band' }));
+      page.title = 'Click to go to that part';
+      page.addEventListener('click', e => {
+        const y = e.clientY - page.getBoundingClientRect().top, spot = mapSpots.find(([, , end]) => end >= y) || mapSpots.at(-1);
+        if (spot && !showsViewer(active)) jumpTo(spot[0], 'center');
+      });
+    }
     tabsEl.append(tab);
-  }
-  tabsEl.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  updateTabList();
+  });
+  if (active) { tabsEl.append(Object.assign(document.createElement('div'), { id: 'toc', className: 'toc' })); renderToc(); }
+  if (focused) tabsEl.querySelector(`[data-id="${focused}"]`)?.focus();
 }
 
-// The ⌄ button lists every tab, shown only once the strip overflows.
-function updateTabList() { tabsEl.classList.toggle('more', !(tabListBtn.hidden = tabsEl.scrollWidth <= tabsEl.clientWidth)); }
-new ResizeObserver(updateTabList).observe(tabsEl);
-tabListBtn.addEventListener('click', () => {
-  if (menuEl.dataset.owner === 'tablist' && !menuEl.hidden) return closeMenu();
-  const r = tabListBtn.getBoundingClientRect();
-  // activate() re-renders the strip, which scrolls the active tab into view.
-  showMenu(r.left, r.bottom + 4, docs.map(d => ({
-    label: (d === active ? '✓ ' : '') + docName(d) + (isDirty(d) ? ' •' : ''),
-    run: () => activate(d),
-  })));
-  menuEl.dataset.owner = 'tablist';
+// Picked from the list: turn to it, and put the left page away again if it was only out for a moment.
+function turnTo(d) {
+  if (leftOver) restLeft();
+  $('#recent').scrollTop = 0;
+  activate(d);
+}
+
+// ---------- what's inside the file ----------
+let mapFrame = 0, mapSpots = [], tocTimer = 0, tocFor = null;
+function scheduleMap() { mapFrame ||= requestAnimationFrame(() => { mapFrame = 0; drawMap(); }); }
+
+const seenLines = () => {
+  const top = Math.max(0, view.scrollDOM.scrollTop - view.documentPadding.top), at = h => view.state.doc.lineAt(view.lineBlockAtHeight(h).from).number;
+  return { from: at(top), to: at(top + view.scrollDOM.clientHeight - 4), mark: at(top + 90) };
+};
+
+function drawMap() {
+  const d = active, page = tabsEl.querySelector('.tab.active .mini');
+  if (!d || d.view || !page || $('#files').hidden || leftEl.inert) return;
+  const doc = view.state.doc, seen = showsViewer(d) ? null : seenLines();
+  const r = drawPage(page.firstChild, linesOf(doc), { code: !PROSE.has(d.lang), seen, ...pen() });
+  mapSpots = r.spots;
+  const band = page.querySelector('.band'), all = !r.band || (seen.from === 1 && seen.to === doc.lines);
+  band.hidden = all;
+  if (!all) { band.style.top = r.band.top + 'px'; band.style.height = Math.max(6, r.band.bottom - r.band.top) + 'px'; }
+  // Contents are read again when you pause, since that means going through the whole file.
+  if (tocFor !== doc) { clearTimeout(tocTimer); tocTimer = setTimeout(renderToc, 200); }
+  let here = null;
+  const rows = [...tabsEl.querySelectorAll('.toc .row')];
+  if (seen) for (const row of rows) if (Number(row.dataset.line) <= seen.mark) here = row;
+  for (const row of rows) row.classList.toggle('here', row === here);
+  const box = $('#toc');
+  if (here && box && !box.matches(':hover')) { const y = here.offsetTop - box.offsetTop; if (y < box.scrollTop || y > box.scrollTop + box.clientHeight - 30) box.scrollTop = y - box.clientHeight / 2; }
+}
+view.scrollDOM.addEventListener('scroll', scheduleMap, { passive: true });
+
+function renderToc() {
+  const box = $('#toc');
+  if (!box || !active) return;
+  tocFor = view.state.doc;
+  box.textContent = '';
+  if (active.view || active.lang === 'text' || isCsv(active) || tocFor.lines > 20000) return;
+  symbols().slice(0, 400).forEach((s, i) => {
+    const row = document.createElement('button'), depth = s.name.length - s.name.trimStart().length;
+    row.className = 'row';
+    row.type = 'button';
+    row.dataset.line = s.line;
+    row.style.paddingLeft = Math.min(depth, 6) * 8 + 'px';
+    for (const [cls, text] of [['n', s.name.trim()], ['dots', ''], ['r', i ? s.line : `line ${s.line}`]]) row.append(Object.assign(document.createElement('span'), { className: cls, textContent: text }));
+    row.addEventListener('click', () => { if (leftOver) restLeft(); if (showsViewer(active)) toggleTable(); jumpTo(s.line); });
+    box.append(row);
+  });
+  scheduleMap();
+}
+
+function jumpTo(n, y = 'start') {
+  const line = view.state.doc.line(Math.min(n, view.state.doc.lines));
+  view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y, yMargin: y === 'start' ? 24 : 0 }) });
+  view.focus();
+}
+
+// ---------- files from before, by the day you last had them ----------
+const heads = new Map(); // path -> { text, mtime, missing }: the top of each file
+let drafts = [], draftsStale = true, daysKey = '', daysRound = 0;
+async function renderDays() {
+  const round = ++daysRound;
+  if (draftsStale) { draftsStale = false; drafts = await api.listDrafts(); if (round !== daysRound) return; }
+  const shut = settings.recent.filter(p => !docs.some(d => samePath(d.path, p)));
+  const unread = shut.filter(p => !heads.has(p.toLowerCase()));
+  if (unread.length) await readHeads(unread);
+  if (round !== daysRound) return;
+  const list = [
+    ...shut.filter(p => !heads.get(p.toLowerCase())?.missing).map(p => ({ path: p, time: settings.recentAt[p.toLowerCase()] || 0, text: heads.get(p.toLowerCase())?.text || '' })),
+    ...drafts.map(draft => ({ draft, time: draft.time, text: draft.text })),
+  ].sort((a, b) => b.time - a.time);
+  const key = JSON.stringify([list.map(i => [i.path || i.draft.id, i.time, i.text.length, i.text.slice(0, 200)]), docs.length > 0]);
+  const box = $('#days');
+  if (key === daysKey) return;
+  daysKey = key;
+  box.textContent = '';
+  let group = '';
+  for (const it of list) {
+    const g = dayGroup(it.time);
+    if (g !== group) box.append(Object.assign(document.createElement('h3'), { textContent: group = g }));
+    const rows = it.text.split('\n', 40), title = it.draft && (it.draft.title || noteName(rows) || 'untitled');
+    const el = card({
+      cls: 'past', name: it.path ? basename(it.path) : title, tip: it.path || 'A note you closed without saving. Kept for 30 days',
+      words: it.draft ? 'Closed draft' : firstWords(rows) || nearby(it.path), when: agoLabel(it.time),
+      lines: linesIn(it.text), code: !PROSE.has(it.draft ? it.draft.lang || 'text' : languageFor(it.path, it.text)),
+    });
+    const go = () => { if (leftOver) restLeft(); if (it.draft) openDraft(it.draft); else openPath(it.path); $('#recent').scrollTop = 0; };
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [
+        { label: 'Open', run: go },
+        it.path && '-',
+        it.path && { label: 'Copy path', run: () => copyPath(it.path) },
+        it.path && { label: 'Show in File Explorer', run: () => api.reveal(it.path) },
+        it.path && { label: 'Take off this list', run: () => pruneRecent(it.path) },
+      ]);
+    });
+    box.append(el);
+  }
+  if (!list.length && !docs.length) box.append(Object.assign(document.createElement('p'), { className: 'none', textContent: 'Files you open will be listed here.' }));
+}
+async function readHeads(paths) {
+  for (const h of await api.fileHeads(paths)) heads.set(h.path.toLowerCase(), h);
+  for (const p of paths) if (!heads.has(p.toLowerCase())) heads.set(p.toLowerCase(), {});
+}
+// Back from another app, which may have changed some of them.
+window.addEventListener('focus', async () => {
+  if (!restored) return;
+  await readHeads(settings.recent.filter(p => !docs.some(d => samePath(d.path, p))));
+  renderDays();
 });
+
+// The thin edges at each side: the files before and after the one you're in.
+function renderEdges() {
+  const at = docs.indexOf(active);
+  for (const [id, n] of [['#before', at], ['#after', at < 0 ? 0 : docs.length - 1 - at]]) {
+    const el = $(id), want = Math.min(6, Math.max(0, n));
+    while (el.children.length > want) el.lastChild.remove();
+    while (el.children.length < want) el.append(document.createElement('i'));
+  }
+}
+
+const whereEl = $('#where');
+function renderWhere() {
+  const d = active;
+  lineUp();
+  whereEl.textContent = !d ? '' : d.path ? d.path.split(/[\\/]/).slice(-2).join(' \\ ') : docName(d);
+  whereEl.title = d?.path ? `${d.path}\nClick to show in File Explorer` : '';
+}
+whereEl.addEventListener('click', () => active?.path && api.reveal(active.path));
+whereEl.addEventListener('contextmenu', e => { e.preventDefault(); if (active) tabMenu(active, e.clientX, e.clientY); });
+
+// ---------- the left page ----------
+const leftEl = $('#left');
+let resting = 'files'; // what it rests on: files, find or settings. The list (palette.js) sits over any of them.
+let leftOver = false; // out for a moment although it's hidden, you're in focus mode, or there's no room for two pages
+const hasRoom = () => innerWidth >= (document.body.matches('.with-preview, .with-split') ? 1240 : 760);
+const leftShown = () => leftOver || (!settings.leftHidden && !zen && hasRoom());
+
+function layoutLeft() {
+  const room = hasRoom(), shown = leftShown();
+  document.body.classList.toggle('shut', !shown || !room);
+  document.body.classList.toggle('over', shown && !room);
+  leftEl.inert = !shown;
+  scheduleMap();
+}
+function lineUp() {
+  const d = active, words = !d || (PROSE.has(d.lang) && !settings.proseLineNums && !showsViewer(d) && !splitDoc);
+  document.body.classList.toggle('centred', words && settings.measure && settings.layout === 'classic' && !previews(d));
+}
+function renderSide() {
+  const at = paletteOpen() ? 'files' : resting, lit = paletteKind() === 'commands' ? 'commands' : at;
+  $('#palette').hidden = at !== 'files';
+  $('#files').hidden = at !== 'files' || (paletteOpen() && !paletteIdle());
+  $('#find').hidden = at !== 'find';
+  prefsEl.hidden = at !== 'settings';
+  for (const b of leftEl.querySelectorAll('[data-side]')) { b.classList.toggle('on', b.dataset.side === lit); b.setAttribute('aria-pressed', b.dataset.side === lit); }
+  scheduleMap();
+}
+function bringLeft() { if (!leftShown()) leftOver = true; layoutLeft(); renderSide(); }
+function restLeft() { leftOver = false; layoutLeft(); renderSide(); }
+function goSide(to) {
+  if (to !== 'find' && active && searchPanelOpen(view.state)) closeSearchPanel(view);
+  resting = to;
+  renderSide();
+}
+function toggleLeft() {
+  if (leftOver) return restLeft();
+  if (zen || !hasRoom()) return bringLeft();
+  setSetting('leftHidden', !settings.leftHidden);
+}
+document.addEventListener('palette-open', bringLeft);
+document.addEventListener('palette-idle', () => { hidePeek(); renderSide(); });
+document.addEventListener('palette-nothing', hidePeek);
+document.addEventListener('palette-wanted', () => openGoTo());
+document.addEventListener('palette-down', () => tabsEl.parentElement.querySelector('.card')?.focus());
+document.addEventListener('find-open', () => { resting = 'find'; bringLeft(); });
+document.addEventListener('find-closed', () => { if (resting !== 'find') return; resting = 'files'; restLeft(); });
+$('#recent').addEventListener('keydown', e => {
+  if (!e.target.matches('.card') || !['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  const all = [...e.currentTarget.querySelectorAll('.card')].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top); // the one you're in is drawn first
+  const to = all[all.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)];
+  if (to) to.focus(); else if (e.key === 'ArrowUp') $('#palette input').focus();
+});
+$('#sides').addEventListener('click', e => {
+  const to = e.target.closest('[data-side]')?.dataset.side;
+  if (to === 'files') { closePalette(); goSide('files'); }
+  if (to === 'commands') openCommands();
+  if (to === 'find') { if (active) findInTab(); else flash('Open a file first, then search in it'); }
+});
+$('.end').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (b?.dataset.act === 'new') { if (leftOver) restLeft(); newFile(); }
+  if (b?.dataset.act === 'open') openDialog();
+  if (b?.dataset.side === 'settings') { if (resting === 'settings' && !paletteOpen()) closePrefs(); else openPrefs(); }
+});
+$('#brand').addEventListener('click', toggleLeft);
+$('#show-left').addEventListener('click', toggleLeft);
+window.addEventListener('mousedown', e => { if (leftOver && !leftEl.contains(e.target) && !menuEl.contains(e.target) && !e.target.closest('dialog, #show-left')) restLeft(); }, true);
+window.addEventListener('resize', layoutLeft);
+$('.two').addEventListener('click', e => {
+  const to = e.target.closest('[data-where]')?.dataset.where;
+  if (to) setWhere(to);
+});
+function setWhere(to) {
+  settings.where = to;
+  api.saveSettings({ where: to });
+  renderWhich();
+}
+function renderWhich() {
+  const folder = settings.where === 'folder';
+  $('#recent').hidden = folder;
+  sidebarEl.hidden = !folder;
+  for (const b of document.querySelectorAll('[data-where]')) { b.classList.toggle('on', b.dataset.where === settings.where); b.setAttribute('aria-pressed', b.dataset.where === settings.where); }
+  renderSidebar();
+}
+
+// ---------- a look at a file before you open it ----------
+const peekEl = $('#peek'), spot = new Compartment(), peeks = new Map();
+let peekView = null, peeked = null, peekRound = 0;
+async function peek({ doc, path, draft, line = 0, hits = [] }) {
+  const round = ++peekRound;
+  let text, lang, name, key;
+  if (doc) {
+    if (doc.view || (doc === active && !line)) return hidePeek();
+    [text, lang, name, key] = [textOf(doc), doc.lang, docName(doc), textOf(doc)];
+  } else if (draft) [text, lang, name, key] = [draft.text, draft.lang || 'text', draft.title || noteName(draft.text.split('\n', 6)) || 'untitled', draft.id];
+  else {
+    if (/^[\\/]{2}/.test(path)) return hidePeek(); // a network drive can take seconds to answer
+    await new Promise(done => setTimeout(done, 50)); // running down the list doesn't read every file on the way
+    if (round !== peekRound) return;
+    if (!peeks.has(path)) peeks.set(path, await api.readFile(path, { max: 2e6 }));
+    if (round !== peekRound) return;
+    const f = peeks.get(path);
+    if (f.error || f.view || f.dir) return hidePeek();
+    text = (f.content ?? f.extracted).replace(/\r\n?/g, '\n');
+    [lang, name, key] = [f.extracted === undefined ? languageFor(path, text) : 'text', path.split(/[\\/]/).slice(-2).join(' \\ '), path];
+  }
+  peekEl.hidden = false; // shown first, or the editor in it can't measure itself
+  document.body.classList.add('peeking');
+  if (peeked !== key) {
+    peeked = key;
+    peekView ??= new EditorView({ parent: peekEl });
+    peekEl.classList.toggle('prose', PROSE.has(lang));
+    peekView.setState(EditorState.create({ doc: text, extensions: [referenceExtensions({ lang, wrap: PROSE.has(lang) || settings.wrap || settings.layout === 'page', quiet: settings.quietMarks && lang === 'markdown' }), spot.of([])] }));
+  }
+  whereEl.textContent = name;
+  const at = line ? peekView.state.doc.line(Math.min(line, peekView.state.doc.lines)) : null;
+  const marks = at ? [Decoration.line({ class: 'cm-found' }).range(at.from), ...hits.map(([a, b]) => Decoration.mark({ class: 'cm-hit' }).range(at.from + a, Math.min(at.from + b, at.to)))].filter(m => m.to <= at.to && (m.from < m.to || m.value.spec.class === 'cm-found')) : [];
+  peekView.dispatch({ effects: [spot.reconfigure(EditorView.decorations.of(Decoration.set(marks, true))), EditorView.scrollIntoView(at ? at.from : 0, { y: at ? 'center' : 'start' })] });
+}
+function hidePeek() {
+  peekRound++;
+  if (peekEl.hidden) return;
+  peekEl.hidden = true;
+  document.body.classList.remove('peeking');
+  renderWhere();
+}
 
 // Pinned tabs sit at the left. The sort is stable, so the order inside each group stays as it was.
 function keepPinnedFirst() {
@@ -278,9 +604,6 @@ function togglePin(d = active) {
 async function closeEach(list) {
   for (const t of list.filter(x => !x.pinned)) if (!(await closeDoc(t))) break;
 }
-
-tabsEl.addEventListener('dblclick', e => { if (e.target === tabsEl) newFile(); });
-tabsEl.addEventListener('wheel', e => { tabsEl.scrollLeft += e.deltaY; }, { passive: true });
 
 // Recto's own question box. Answers 0 save, 1 the other choice, 2 cancel; Esc counts as cancel.
 const unsavedEl = $('#unsaved');
@@ -324,9 +647,10 @@ async function closeDoc(d, { ask: asking = true } = {}) {
   const i = docs.indexOf(d);
   if (i < 0) return true;
   const { anchor, head } = stateOf(d).selection.main;
-  if (draft) closedStack.push({ draft, anchor, head });
+  if (draft) { closedStack.push({ draft, anchor, head }); draftsStale = true; }
   else if (d.path) closedStack.push({ path: d.path, anchor, head });
   docs.splice(i, 1);
+  if (d.path) { heads.delete(d.path.toLowerCase()); if (settings.recent.some(p => samePath(p, d.path))) stampRecent(d.path); }
   if (d === active) {
     active = null;
     activate(docs[Math.min(i, docs.length - 1)] || null);
@@ -423,13 +747,20 @@ async function openDialog() {
 function addRecent(p) {
   settings.recent = [p, ...settings.recent.filter(x => x.toLowerCase() !== p.toLowerCase())].slice(0, 40);
   api.saveSettings({ recent: settings.recent });
+  stampRecent(p);
+}
+// When you last had it, for the list by day.
+function stampRecent(p) {
+  const keep = new Set(settings.recent.map(x => x.toLowerCase()));
+  settings.recentAt = Object.fromEntries(Object.entries({ ...settings.recentAt, [p.toLowerCase()]: Date.now() }).filter(([k]) => keep.has(k)));
+  api.saveSettings({ recentAt: settings.recentAt });
 }
 
 // A recent file that's gone would fail every time, so drop it from the list.
 function pruneRecent(p) {
   settings.recent = settings.recent.filter(x => x.toLowerCase() !== p.toLowerCase());
   api.saveSettings({ recent: settings.recent });
-  renderRecent();
+  renderDays();
 }
 
 // Spaces at line ends mean something in these: an empty last column, an unchanged line in a patch, a line break in Markdown.
@@ -480,6 +811,7 @@ async function save(d = active, { as = false, quiet = false, force = false } = {
   d.path = p;
   d.mtime = r.mtime;
   d.saved = doc;
+  if (textOf(d) === doc) { const effects = clearFresh.of(null); if (d === active) view.dispatch({ effects }); else d.state = d.state.update({ effects }).state; }
   d.changedOnDisk = false;
   d.missing = false;
   if (other && docs.includes(other)) docs.splice(docs.indexOf(other), 1);
@@ -741,50 +1073,49 @@ async function restoreTab(s, gone, away) {
 function renderStatus() {
   statusEl.textContent = '';
   renderTools();
-  if (!active) return;
-  const st = view.state;
-  const add = (text, { title, onClick, cls } = {}) => {
+  const about = document.createElement('div'), form = document.createElement('div');
+  statusEl.append(about, form);
+  const add = (text, { title, onClick, cls, to = form } = {}) => {
     const b = document.createElement(onClick ? 'button' : 'span');
     b.textContent = text;
     if (cls) b.className = cls;
     if (title) b.title = title;
     if (onClick) b.addEventListener('click', onClick);
-    statusEl.append(b);
+    to.append(b);
     return b;
   };
-  // Just the folder and file name, so deep paths don't fill the bar. The full path is on hover.
-  const left = add(active.path ? active.path.split(/[\\/]/).slice(-2).join('\\') : 'Not saved yet', {
-    cls: 'path', title: active.path ? `${active.path}\nClick to show in File Explorer` : '', onClick: active.path ? () => api.reveal(active.path) : undefined,
-  });
-  left.classList.add('grow');
-  if (active.view) { add(active.view === 'pdf' ? 'PDF' : 'Image'); return; }
+  if (!active) { add('Nothing open', { to: about }); add(`Recto ${version}`); return; }
+  const st = view.state;
+  if (active.view) { add(active.view === 'pdf' ? 'PDF' : 'Picture', { to: about }); return; }
+  add(!active.path ? 'Not saved yet' : isDirty(active) ? 'Unsaved changes' : `Saved ${agoLabel(active.mtime)}`, { to: about, title: 'Save (Ctrl+S)', cls: 'state', onClick: () => save() });
+  if (active.missing) add('Deleted on disk', { to: about, cls: 'warn', title: 'Saving will put the file back' });
+  if (active.changedOnDisk) add('Changed on disk', { to: about, cls: 'warn', onClick: () => takeFromDisk(), title: 'Reload from disk' });
   if (isCsv(active) && !active.compare) add(showsViewer(active) ? 'View as text' : 'View as table', { onClick: toggleTable, title: 'Switch between the table and the raw text' });
-  if (active.missing) add('Deleted on disk', { cls: 'warn', title: 'Saving will put the file back' });
-  if (active.changedOnDisk) add('Changed on disk', { cls: 'warn', onClick: () => takeFromDisk(), title: 'Reload from disk' });
-  if (viewerEl.className === 'viewer-table') { add(viewerEl.dataset.size || ''); return; } // no cursor or words to report on in a table
+  if (viewerEl.className === 'viewer-table') { add(viewerEl.dataset.size || '', { to: about }); return; } // no cursor or words to report on in a table
   const sel = st.selection;
   const head = sel.main.head;
   const line = st.doc.lineAt(head);
+  if (PROSE.has(active.lang) && st.doc.length < 5e6) {
+    const c = counts(active);
+    if (!previews(active)) add(`${c.words.toLocaleString()} ${c.words === 1 ? 'word' : 'words'}`, { to: about }); // the page has it at its foot
+    add(`${c.chars.toLocaleString()} characters`, { to: about, cls: 'spare' });
+  } else add(`${st.doc.lines.toLocaleString()} ${st.doc.lines === 1 ? 'line' : 'lines'}`, { to: about, cls: 'spare' });
   if (sel.ranges.length > 1) add(`${sel.ranges.length} cursors`);
   else if (!sel.main.empty) {
     const n = sel.main.to - sel.main.from;
     const lines = st.doc.lineAt(sel.main.to).number - st.doc.lineAt(sel.main.from).number + 1;
     add(lines > 1 ? `${lines} lines, ${n} characters selected` : `${n} selected`);
   }
-  add(`Ln ${line.number}, Col ${head - line.from + 1}`, { onClick: () => openGoTo(':'), title: 'Go to line' });
-  if (PROSE.has(active.lang) && st.doc.length < 5e6) {
-    const c = counts(active);
-    if (!previews(active)) add(`${c.words.toLocaleString()} ${c.words === 1 ? 'word' : 'words'}`); // the page has it at its foot
-    add(`${c.chars.toLocaleString()} chars`, { cls: 'spare' });
-  }
+  add(`Line ${line.number}, column ${head - line.from + 1}`, { onClick: () => openGoTo(':'), title: 'Go to line (Ctrl+G)' });
   // The page layout always wraps, so the button only means something in the others.
   if (settings.layout !== 'page') add(active.wrap ? 'Wrap' : 'No wrap', { onClick: toggleWrap, title: 'Word wrap (Alt+Z)', cls: 'spare' });
-  add(active.indent.tabs ? `Tabs: ${active.indent.size}` : `Spaces: ${active.indent.size}`, { onClick: pickIndent, title: 'Change indent', cls: 'spare' });
+  add(active.indent.tabs ? `Tabs ${active.indent.size}` : `Indent ${active.indent.size}`, { onClick: pickIndent, title: 'Change indent', cls: 'spare' });
   const enc = encodingLabel(active);
   if (enc !== 'UTF-8') add(enc, { onClick: pickEncoding, title: 'Change encoding' });
-  add(active.eol === '\r\n' ? 'CRLF' : 'LF', { onClick: () => setEol(active.eol === '\r\n' ? '\n' : '\r\n'), title: 'Switch line endings' });
+  add(active.eol === '\r\n' ? 'CRLF' : 'LF', { onClick: () => setEol(active.eol === '\r\n' ? '\n' : '\r\n'), title: 'Switch line endings', cls: enc === 'UTF-8' ? 'spare' : '' });
   add(languageLabel(active.lang), { onClick: pickLanguage, title: 'Change language' });
 }
+let version = '';
 
 // Counting means reading the whole note, so a long one is counted when you pause, not on every key.
 let countTimer = 0;
@@ -924,9 +1255,13 @@ function symbols() {
     /^\s*(?:public|private|protected|static|async|\s)*\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{\s*$/,
     /^\s*([.#]?[A-Za-z][\w-]*(?:[ .#:>][\w-]*)*)\s*\{\s*$/, // CSS rules
   ];
+  let fence = '';
   for (let n = 1; n <= doc.lines; n++) {
     const text = doc.line(n).text;
     if (md) {
+      const f = /^\s*(```+|~~~+)/.exec(text)?.[1];
+      if (f && (!fence || f.startsWith(fence))) fence = fence ? '' : f;
+      if (fence || f) continue;
       const m = /^(#{1,6})\s+(.*)/.exec(text);
       if (m) out.push({ name: '  '.repeat(m[1].length - 1) + m[2], line: n });
       continue;
@@ -956,11 +1291,14 @@ function openGoTo(prefix = '') {
     const line = view.state.doc.line(Math.max(1, Math.min(n, view.state.doc.lines)));
     view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'center' }) });
   };
+  let wait = 0;
   openPalette({
-    placeholder: 'Go to file   ( : line   @ symbol   > command )',
+    placeholder: 'Find a file, or words you wrote',
     value: prefix,
-    cancel: restore,
-    source: q => {
+    cancel: () => { clearTimeout(wait); restore(); },
+    source: (q, more) => {
+      clearTimeout(wait);
+      if (!q.trim()) return null; // the files themselves, until you type
       if (q.startsWith('>')) return commandItems(q.slice(1));
       if (q.startsWith(':')) {
         const [n, c] = q.slice(1).split(/[:,]/).map(Number);
@@ -969,142 +1307,194 @@ function openGoTo(prefix = '') {
         return [{ label: `Go to line ${n}${c ? `, column ${c}` : ''}`, run: () => goToLine(n, c || 1), preview: peek(n) }];
       }
       if (q.startsWith('@')) {
-        const list = symbols().map(s => ({ label: s.name, detail: `:${s.line}`, run: () => goToLine(s.line), preview: peek(s.line) }));
+        const list = !active ? [] : symbols().map(s => ({ label: s.name, detail: `:${s.line}`, run: () => goToLine(s.line), preview: peek(s.line) }));
         const sq = q.slice(1);
         if (!list.length) return [{ label: 'No symbols in this file', run: restore }];
         return sq ? rank(list, sq) : list;
       }
-      return fileItems(q);
+      const names = fileItems(q).slice(0, 8);
+      if (q.trim().length < 2 || /:\d*$/.test(q)) return names;
+      // The names show at once. The words follow a short pause in typing, since that means reading files.
+      wait = setTimeout(async () => {
+        const hits = await searchNotes(q.trim(), { loose: true, folder: true });
+        if (hits) more([...names, ...matchItems(hits, q.trim(), { each: 4 })]);
+      }, 140);
+      names.pending = true;
+      return names;
     },
   });
 }
 
 function fileItems(q) {
   // "name:42" opens the file at line 42, like Sublime.
-  const [query, lineStr] = q.split(':');
+  const [, query, lineStr] = /^(.*?)(?::(\d*))?$/s.exec(q);
   const line = Number(lineStr) || undefined;
   const seen = new Set();
   const list = [];
-  const push = (p, detail) => {
+  const push = (p, state) => {
     const key = p.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    list.push({ label: settings.folder ? relativeTo(settings.folder, p) : p, path: p, detail, run: () => openPath(p, { line }) });
+    const near = settings.folder && key.startsWith(settings.folder.toLowerCase() + '\\') ? dirname(relativeTo(settings.folder, p)) : nearby(p);
+    const doc = docs.find(d => samePath(d.path, p));
+    list.push({ label: basename(p), full: near + '\\' + basename(p), title: p, detail: state || (near === '.' ? '' : near), group: 'File names', preview: () => peek(doc ? { doc, line } : { path: p, line }), run: () => openPath(p, { line }) });
   };
-  for (const d of docs) if (d.path) push(d.path, d === active ? 'current' : 'open');
-  for (const d of docs) if (!d.path) list.push({ label: docName(d), detail: 'open', run: () => activate(d) });
+  for (const d of docs) if (d.path) push(d.path, d === active ? 'This file' : 'Open');
+  for (const d of docs) if (!d.path) list.push({ label: docName(d), detail: d === active ? 'This file' : 'Open', group: 'File names', preview: () => peek({ doc: d }), run: () => activate(d) });
+  for (const p of settings.recent) push(p, '');
+  for (const draft of drafts) list.push({ label: draft.title || noteName(draft.text.split('\n', 6)) || 'untitled', detail: 'Closed draft', group: 'File names', preview: () => peek({ draft }), run: () => openDraft(draft) });
   for (const p of folderFiles || []) push(p, '');
-  for (const p of settings.recent) push(p, 'recent');
-  if (!list.length && !settings.folder) return [{ label: 'Open a folder to search its files', run: async () => { const f = await api.folderDialog(); if (f) setFolder(f); } }];
-  if (!query.trim()) return list.slice(0, 60);
-  return rank(list, query);
+  // Words in the name count for most, then in its folder, then letters in order (apjs finds app.js).
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return list.map(it => {
+    const name = it.label.toLowerCase(), all = words.every(w => name.includes(w));
+    if (all) return { ...it, score: 1000 - name.indexOf(words[0]) - name.length / 100, hits: words.flatMap(w => Array.from(w, (_, i) => name.indexOf(w) + i)) };
+    if (it.full && words.every(w => it.full.toLowerCase().includes(w))) return { ...it, score: 500 - name.length / 100, hits: [] };
+    const m = words.length === 1 && words[0].length > 2 && fuzzy(words[0], it.label);
+    return m && m.score > 0 ? { ...it, score: Math.min(m.score, 400), hits: m.hits } : null;
+  }).filter(Boolean).sort((a, b) => b.score - a.score);
 }
 
 // ---------- commands ----------
-const COMMANDS = [
-  ['New file', 'Ctrl+N', newFile],
-  ['Open file…', 'Ctrl+O', openDialog],
-  ['Open folder…', '', async () => { const p = await api.folderDialog(); if (p) setFolder(p); }],
-  ['Open recent folder…', '', openRecentFolder],
-  ['Close folder', '', () => setFolder(null)],
-  ['Save', 'Ctrl+S', () => save()],
-  ['Save as…', 'Ctrl+Shift+S', () => save(active, { as: true })],
-  ['Save all', '', saveAll],
-  ['Close tab', 'Ctrl+W', closeActive],
-  ['Pin or unpin tab', '', () => togglePin()],
-  ['Split view: show a tab beside this one…', '', splitPicker],
-  ['Close split view', '', () => setSplit(null)],
-  ['Close other tabs', '', () => closeEach(docs.filter(x => x !== active))],
-  ['Close all tabs', '', () => closeEach([...docs])],
-  ['Reopen closed tab', 'Ctrl+Shift+T', reopenClosed],
-  ['Closed drafts…', '', openDrafts],
-  ['Reload from disk', '', () => takeFromDisk()],
-  ['Show in File Explorer', '', () => active?.path && api.reveal(active.path)],
-  ['Copy file path', '', () => active?.path && copyPath(active.path)],
-  ['Find in folder…', 'Ctrl+Shift+F', () => openFindInFiles()],
-  ['Search my notes…', '', () => openFindInFiles({ notes: true })],
-  ['Go to line…', 'Ctrl+G', () => openGoTo(':')],
-  ['Go to symbol…', 'Ctrl+R', () => openGoTo('@')],
-  ['Find', 'Ctrl+F', () => active && openSearchPanel(view)],
-  ['Find and replace', 'Ctrl+H', () => active && openSearchPanel(view)],
-  ['Toggle sidebar', 'Ctrl+B', () => setSetting('sidebar', !settings.sidebar)],
-  ['Toggle preview', 'Ctrl+Shift+M', togglePreview],
-  ['Compare with saved file', '', () => compareSaved()],
-  ['Compare with another tab…', '', compareTab],
-  ['File history…', '', () => openHistory()],
-  ['Bold', 'Ctrl+B', () => mdCommand('**', 'Bold')],
-  ['Italic', 'Ctrl+I', () => mdCommand('*', 'Italic')],
-  ['Print…', '', () => printDoc()],
-  ['Export…', 'Ctrl+Shift+E', openExport],
-  ['Export as PDF', '', () => exportAs('pdf')],
-  ['Export as web page (HTML)', '', () => exportAs('html')],
-  ['Export as Word document', '', () => exportAs('docx')],
-  ['Export as plain text', '', () => exportAs('txt')],
-  ['Convert CSV to JSON', '', () => convert(csvToJson, 'json')],
-  ['Convert JSON to CSV', '', () => convert(jsonToCsv, 'csv')],
-  ['Choose theme…', '', openThemes],
-  ['Run setup again…', '', openSetup],
-  ['Layout: page', '', () => setLayout('page')],
-  ['Layout: classic', '', () => setLayout('classic')],
-  ['Toggle focus mode', 'F11', toggleZen],
-  ['Font: choose the reading font…', '', () => pickFont('font')],
-  ['Font: choose the code font…', '', () => pickFont('codeFont')],
-  ['Reading font: serif', '', () => setSetting('font', 'serif')],
-  ['Reading font: sans', '', () => setSetting('font', 'sans')],
-  ['Reading font: mono', '', () => setSetting('font', 'mono')],
-  ['Check for updates', '', checkForUpdates],
-  ['Toggle word wrap', 'Alt+Z', toggleWrap],
-  ['Toggle line numbers', '', toggleLineNums],
-  ['Theme: light', '', () => setSetting('theme', 'light')],
-  ['Theme: dark', '', () => setSetting('theme', 'dark')],
-  ['Theme: follow Windows', '', () => setSetting('theme', 'system')],
-  ['Zoom in', 'Ctrl+=', () => zoom(1)],
-  ['Zoom out', 'Ctrl+-', () => zoom(-1)],
-  ['Reset zoom', 'Ctrl+0', () => zoom(0)],
-  ['Set language…', '', () => active && pickLanguage()],
-  ['Set indent…', '', () => active && pickIndent()],
-  ['Line endings: CRLF (Windows)', '', () => active && setEol('\r\n')],
-  ['Line endings: LF (Unix)', '', () => active && setEol('\n')],
-  ['Set encoding…', '', () => active && pickEncoding()],
-  ['Sort lines', 'F9', () => lines(ls => [...ls].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })))],
-  ['Sort lines (case sensitive)', '', () => lines(ls => [...ls].sort())],
-  ['Sort lines (Z to A)', '', () => lines(ls => [...ls].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))],
-  ['Reverse lines', '', () => lines(ls => [...ls].reverse())],
-  ['Remove duplicate lines', '', () => lines(ls => [...new Set(ls)])],
-  ['Remove blank lines', '', () => lines(ls => ls.filter(l => l.trim()))],
-  ['Shuffle lines', '', () => lines(ls => ls.map(l => [Math.random(), l]).sort((a, b) => a[0] - b[0]).map(x => x[1]))],
-  ['Join lines', 'Ctrl+J', joinLines],
-  ['Split selection into lines', 'Ctrl+Shift+L', () => {}],
-  ['UPPERCASE', 'Ctrl+K Ctrl+U', () => text(s => s.toUpperCase())],
-  ['lowercase', 'Ctrl+K Ctrl+L', () => text(s => s.toLowerCase())],
-  ['Title Case', '', () => text(s => s.toLowerCase().replace(/(^|[\s\-_])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()))],
-  ['camelCase', '', () => text(s => words(s).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join(''))],
-  ['snake_case', '', () => text(s => words(s).join('_'))],
-  ['kebab-case', '', () => text(s => words(s).join('-'))],
-  ['Trim spaces at line ends', '', () => wholeOrSelection(trimmed)],
-  ['Trim spaces at both ends of lines', '', () => wholeOrSelection(t => t.replace(/^[ \t]+|[ \t]+$/gm, ''))],
-  ['Format JSON', '', () => json(2)],
-  ['Minify JSON', '', () => json(0)],
-  ['Base64 encode', '', () => text(s => btoa(String.fromCharCode(...new TextEncoder().encode(s))))],
-  ['Base64 decode', '', () => text(s => new TextDecoder().decode(Uint8Array.from(atob(s.trim()), c => c.charCodeAt(0))))],
-  ['URL encode', '', () => text(encodeURIComponent)],
-  ['URL decode', '', () => text(decodeURIComponent)],
-  ['Insert date', '', () => insert(new Date().toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' }))],
-  ['Insert date and time', '', () => insert(new Date().toLocaleString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))],
-  ['Insert UUID', '', () => insert(crypto.randomUUID())],
-  ['Settings…', 'Ctrl+,', openPrefs],
-  ['Keyboard shortcuts', 'F1', showShortcuts],
-];
+// By what you'd be trying to do, the same groups the Commands page shows.
+const COMMAND_GROUPS = {
+  'Files and tabs': [
+    ['New file', 'Ctrl+N', newFile],
+    ['Open file…', 'Ctrl+O', openDialog],
+    ['Open folder…', '', chooseFolder],
+    ['Open recent folder…', '', openRecentFolder],
+    ['Close folder', '', () => setFolder(null)],
+    ['Save', 'Ctrl+S', () => save()],
+    ['Save as…', 'Ctrl+Shift+S', () => save(active, { as: true })],
+    ['Save all', '', saveAll],
+    ['Close tab', 'Ctrl+W', closeActive],
+    ['Close other tabs', '', () => closeEach(docs.filter(x => x !== active))],
+    ['Close all tabs', '', () => closeEach([...docs])],
+    ['Pin or unpin tab', '', () => togglePin()],
+    ['Reopen closed tab', 'Ctrl+Shift+T', reopenClosed],
+    ['Closed drafts…', '', openDrafts],
+    ['Reload from disk', '', () => takeFromDisk()],
+    ['Show in File Explorer', '', () => active?.path && api.reveal(active.path)],
+    ['Copy file path', '', () => active?.path && copyPath(active.path)],
+  ],
+  'Print and export': [
+    ['Copy all', '', copyAll],
+    ['Print…', '', () => printDoc()],
+    ['Export…', 'Ctrl+Shift+E', openExport],
+    ['Export as PDF', '', () => exportAs('pdf')],
+    ['Export as web page (HTML)', '', () => exportAs('html')],
+    ['Export as Word document', '', () => exportAs('docx')],
+    ['Export as plain text', '', () => exportAs('txt')],
+    ['Convert CSV to JSON', '', () => convert(csvToJson, 'json')],
+    ['Convert JSON to CSV', '', () => convert(jsonToCsv, 'csv')],
+  ],
+  'Find and compare': [
+    ['Find a file, or words you wrote…', 'Ctrl+P', () => openGoTo()],
+    ['Find in folder…', 'Ctrl+Shift+F', () => openFindInFiles()],
+    ['Search my notes…', '', () => openFindInFiles({ notes: true })],
+    ['Go to line…', 'Ctrl+G', () => openGoTo(':')],
+    ['Go to symbol…', 'Ctrl+R', () => openGoTo('@')],
+    ['Find', 'Ctrl+F', () => active && openSearchPanel(view)],
+    ['Find and replace', 'Ctrl+H', () => active && openSearchPanel(view)],
+    ['Compare with saved file', '', () => compareSaved()],
+    ['Compare with another tab…', '', compareTab],
+    ['File history…', '', () => openHistory()],
+  ],
+  'Edit the text': [
+    ['Bold', 'Ctrl+B', () => mdCommand('**', 'Bold')],
+    ['Italic', 'Ctrl+I', () => mdCommand('*', 'Italic')],
+    ['Set language…', '', () => active && pickLanguage()],
+    ['Set indent…', '', () => active && pickIndent()],
+    ['Line endings: CRLF (Windows)', '', () => active && setEol('\r\n')],
+    ['Line endings: LF (Unix)', '', () => active && setEol('\n')],
+    ['Set encoding…', '', () => active && pickEncoding()],
+    ['Sort lines', 'F9', () => lines(ls => [...ls].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })))],
+    ['Sort lines (case sensitive)', '', () => lines(ls => [...ls].sort())],
+    ['Sort lines (Z to A)', '', () => lines(ls => [...ls].sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))],
+    ['Reverse lines', '', () => lines(ls => [...ls].reverse())],
+    ['Remove duplicate lines', '', () => lines(ls => [...new Set(ls)])],
+    ['Remove blank lines', '', () => lines(ls => ls.filter(l => l.trim()))],
+    ['Shuffle lines', '', () => lines(ls => ls.map(l => [Math.random(), l]).sort((a, b) => a[0] - b[0]).map(x => x[1]))],
+    ['Join lines', 'Ctrl+J', joinLines],
+    ['UPPERCASE', 'Ctrl+K Ctrl+U', () => text(s => s.toUpperCase())],
+    ['lowercase', 'Ctrl+K Ctrl+L', () => text(s => s.toLowerCase())],
+    ['Title Case', '', () => text(s => s.toLowerCase().replace(/(^|[\s\-_])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()))],
+    ['camelCase', '', () => text(s => words(s).map((w, i) => (i ? w[0].toUpperCase() + w.slice(1) : w)).join(''))],
+    ['snake_case', '', () => text(s => words(s).join('_'))],
+    ['kebab-case', '', () => text(s => words(s).join('-'))],
+    ['Trim spaces at line ends', '', () => wholeOrSelection(trimmed)],
+    ['Trim spaces at both ends of lines', '', () => wholeOrSelection(t => t.replace(/^[ \t]+|[ \t]+$/gm, ''))],
+    ['Format JSON', '', () => json(2)],
+    ['Minify JSON', '', () => json(0)],
+    ['Base64 encode', '', () => text(s => btoa(String.fromCharCode(...new TextEncoder().encode(s))))],
+    ['Base64 decode', '', () => text(s => new TextDecoder().decode(Uint8Array.from(atob(s.trim()), c => c.charCodeAt(0))))],
+    ['URL encode', '', () => text(encodeURIComponent)],
+    ['URL decode', '', () => text(decodeURIComponent)],
+    ['Insert date', '', () => insert(new Date().toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' }))],
+    ['Insert date and time', '', () => insert(new Date().toLocaleString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))],
+    ['Insert UUID', '', () => insert(crypto.randomUUID())],
+  ],
+  'How it looks': [
+    ['Show or hide the left page', 'Ctrl+K B', toggleLeft],
+    ['Toggle preview', 'Ctrl+Shift+M', togglePreview],
+    ['Split view: show a tab beside this one…', '', splitPicker],
+    ['Close split view', '', () => setSplit(null)],
+    ['Toggle focus mode', 'F11', toggleZen],
+    ['Layout: classic', '', () => setLayout('classic')],
+    ['Layout: page', '', () => setLayout('page')],
+    ['Choose theme…', '', openThemes],
+    ['Theme: light', '', () => setSetting('theme', 'light')],
+    ['Theme: dark', '', () => setSetting('theme', 'dark')],
+    ['Theme: follow Windows', '', () => setSetting('theme', 'system')],
+    ['Font: choose the reading font…', '', () => pickFont('font')],
+    ['Font: choose the code font…', '', () => pickFont('codeFont')],
+    ['Reading font: serif', '', () => setSetting('font', 'serif')],
+    ['Reading font: sans', '', () => setSetting('font', 'sans')],
+    ['Reading font: mono', '', () => setSetting('font', 'mono')],
+    ['Zoom in', 'Ctrl+=', () => zoom(1)],
+    ['Zoom out', 'Ctrl+-', () => zoom(-1)],
+    ['Reset zoom', 'Ctrl+0', () => zoom(0)],
+    ['Toggle word wrap', 'Alt+Z', toggleWrap],
+    ['Toggle line numbers', '', toggleLineNums],
+  ],
+  'Settings and help': [
+    ['Settings…', 'Ctrl+,', openPrefs],
+    ['Keyboard shortcuts', 'F1', showShortcuts],
+    ['Check for updates', '', checkForUpdates],
+    ['Run setup again…', '', openSetup],
+  ],
+};
+const COMMANDS = Object.values(COMMAND_GROUPS).flat();
 
+const commandItem = ([label, key, run]) => ({
+  label, key,
+  run: () => {
+    settings.usedCommands = [label, ...settings.usedCommands.filter(l => l !== label)].slice(0, 5);
+    api.saveSettings({ usedCommands: settings.usedCommands });
+    run();
+  },
+});
 function commandItems(q) {
-  const list = COMMANDS.filter(([label]) => label !== 'Split selection into lines').map(([label, key, run]) => ({ label, key, run }));
+  const list = COMMANDS.map(commandItem);
   // Every on/off setting is a command too, under the same name it has in Settings.
   for (const [, rows] of PREFS) for (const [key, label] of rows) list.push({ label, detail: settings[key] ? 'on' : 'off', run: async () => { await togglePref(key); flash(`${label}: ${settings[key] ? 'on' : 'off'}`); } });
   return rank(list, q.trim());
 }
 
-function openCommands() {
-  openPalette({ placeholder: 'Run a command', source: commandItems });
+// Nothing typed: the few you used last, then the groups. Typing looks through all of them.
+function openCommands(group = null) {
+  openPalette({
+    kind: 'commands', placeholder: 'Type to find a command', back: group && (() => openCommands()),
+    source: q => {
+      if (q.trim()) return commandItems(q);
+      if (group) return COMMAND_GROUPS[group].map(c => ({ ...commandItem(c), group }));
+      const lately = settings.usedCommands.map(l => COMMANDS.find(c => c[0] === l)).filter(Boolean);
+      return [
+        ...lately.map(c => ({ ...commandItem(c), group: 'Used lately' })),
+        ...Object.entries(COMMAND_GROUPS).map(([g, l]) => ({ label: g, detail: String(l.length), group: 'All commands', run: () => openCommands(g) })),
+      ];
+    },
+  });
 }
 
 async function reopenClosed() {
@@ -1132,6 +1522,7 @@ function putCursor(d, { anchor, head }) {
 function openDraft(draft, spot = closedStack.find(c => c.draft === draft.id)) {
   const d = newDoc({ text: draft.text, title: draft.title, lang: draft.lang });
   docs.push(d);
+  drafts = drafts.filter(x => x.id !== draft.id);
   activate(d);
   if (spot) putCursor(d, spot);
   api.dropDraft(draft.id);
@@ -1143,7 +1534,7 @@ async function openDrafts() {
   if (!list.length) return flash('No closed drafts. Notes you close without saving are kept here for 30 days');
   openPalette({
     placeholder: 'Closed drafts, kept for 30 days',
-    source: q => rank(list.map(x => ({ label: x.title || noteName(x.text.split('\n', 6)) || 'untitled', detail: whenLabel(x.time), run: () => openDraft(x) })), q),
+    source: q => rank(list.map(x => ({ label: x.title || noteName(x.text.split('\n', 6)) || 'untitled', detail: whenLabel(x.time), preview: () => peek({ draft: x }), run: () => openDraft(x) })), q),
   });
 }
 
@@ -1298,18 +1689,21 @@ function applySettings() {
   const css = getComputedStyle(root);
   api.setTheme({ dark, bg: css.getPropertyValue('--page').trim(), fg: css.getPropertyValue('--text-3').trim() });
   document.documentElement.style.setProperty('--font-size', settings.fontSize + 'px');
-  document.body.classList.toggle('with-sidebar', settings.sidebar && !zen);
   document.body.classList.toggle('measure', settings.measure);
   document.body.classList.toggle('zen', zen);
   if (active) view.dispatch({ effects: docEffects(active) });
-  renderSidebar();
+  inkNow = null; // the little pages are pictures, so a new colour means drawing them again
+  tabsKey = daysKey = '';
+  renderTabs();
+  renderWhich();
   layoutPreview();
+  layoutLeft();
   renderTools();
   view.requestMeasure();
 }
 
 function zoom(dir) {
-  const size = dir === 0 ? 14 : Math.max(9, Math.min(32, settings.fontSize + dir));
+  const size = dir === 0 ? 17 : Math.max(9, Math.min(32, settings.fontSize + dir));
   setSetting('fontSize', size);
   flash(`${size} px`);
 }
@@ -1350,6 +1744,7 @@ function renderViewer() {
   viewerEl.hidden = !on;
   $('#editor').hidden = !d || on;
   $('#editor').classList.toggle('prose', !!d && PROSE.has(d.lang));
+  $('#editor').classList.toggle('filed', !!d?.path);
   delete viewerEl.dataset.size;
   merge?.destroy();
   merge = null;
@@ -1592,23 +1987,27 @@ function convert(fn, ext, d = active) {
 // ---------- theme picker ----------
 const TONES = [['mono', 'White', 'Black'], ['warm', 'Paper', 'Ink'], ['sage', 'Sage', 'Forest'], ['rose', 'Rose', 'Plum']];
 const themesEl = $('#themes');
+const openThemes = () => openPrefs('Look');
 
-function openThemes() {
+function renderThemes() {
   renderOwn();
   const grid = themesEl.querySelector('.swatches');
+  const focused = [...grid.children].indexOf(document.activeElement);
   grid.textContent = '';
   const dark = isDark();
   for (const [tone, ...names] of TONES) {
     ['light', 'dark'].forEach((theme, i) => {
       const b = document.createElement('button');
       b.className = 'swatch';
-      if (!settings.paper && settings.tone === tone && dark === (theme === 'dark')) b.classList.add('current');
+      const on = !settings.paper && settings.tone === tone && dark === (theme === 'dark');
+      if (on) b.classList.add('current');
+      b.setAttribute('aria-pressed', on);
       const page = document.createElement('span');
       page.className = 'sample';
-      // The tokens go on the sample only, so the label keeps the dialog's colours.
+      // The tokens go on the sample only, so the label keeps the page's colours.
       page.dataset.tone = tone;
       page.dataset.theme = theme;
-      page.innerHTML = '<i></i><i></i><i></i><b></b>';
+      page.innerHTML = '<i></i><i></i><b></b>';
       const label = document.createElement('span');
       label.className = 'name';
       label.textContent = names[i];
@@ -1617,9 +2016,8 @@ function openThemes() {
       grid.append(b);
     });
   }
+  grid.children[focused]?.focus();
   themesEl.querySelector('.follow').setAttribute('aria-pressed', settings.theme === 'system');
-  if (!themesEl.open) themesEl.showModal();
-  (grid.querySelector('.current') || grid.firstChild).focus();
 }
 
 function pickTheme(tone, theme) {
@@ -1627,16 +2025,12 @@ function pickTheme(tone, theme) {
   Object.assign(settings, { tone, theme, paper: '', ink: '' });
   api.saveSettings({ tone, theme, paper: '', ink: '' });
   applySettings();
-  themesEl.close();
+  if (resting === 'settings') renderPrefs();
 }
 
-themesEl.addEventListener('click', e => {
-  const r = themesEl.getBoundingClientRect();
-  if (e.target === themesEl && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) themesEl.close();
-});
 themesEl.querySelector('.follow').addEventListener('click', () => {
   setSetting('theme', settings.theme === 'system' ? (isDark() ? 'dark' : 'light') : 'system');
-  openThemes();
+  renderPrefs();
 });
 // Any paper, any ink. The picker shows the colour in use, so there's always something to start from.
 function renderOwn() {
@@ -1653,13 +2047,14 @@ themesEl.querySelector('.own').addEventListener('input', e => {
   clearTimeout(ownTimer);
   ownTimer = setTimeout(() => api.saveSettings({ paper: settings.paper, ink: settings.ink }), 250);
 });
-themesEl.querySelector('.reset').addEventListener('click', () => { pickTheme(settings.tone, settings.theme); openThemes(); });
-themesEl.addEventListener('close', () => { if (active) view.focus(); });
+themesEl.querySelector('.own').addEventListener('change', renderPrefs);
+themesEl.querySelector('.reset').addEventListener('click', () => { clearTimeout(ownTimer); pickTheme(settings.tone, settings.theme); });
 
 // ---------- settings panel ----------
 const prefsEl = $('#prefs');
 // One list of on/off settings; each row is a button that flips its key.
 const PREFS = [
+  ['Look', [['turn', 'Turn the page between files']]],
   ['Writing', [
     ['wrap', 'Wrap code by default'], ['lineNums', 'Line numbers in code'], ['proseLineNums', 'Line numbers in notes'],
     ['measure', 'Comfortable line length in notes'], ['quietMarks', 'Hide Markdown marks away from the cursor'],
@@ -1671,6 +2066,15 @@ const PREFS = [
   ['Windows', [['quickNote', 'Quick note with Ctrl+Alt+N, over any app'], ['background', 'Always ready: start with Windows, stay next to the clock']]],
   ['Online', [['autoUpdate', 'Check for updates'], ['webImages', 'Show pictures from the web in Preview']]],
 ];
+// What each part is set to, so you can see it without opening it.
+const PREF_NOW = {
+  Look: () => (isColour(settings.paper) || isColour(settings.ink) ? 'Your own' : TONES.find(([t]) => t === settings.tone)[isDark() ? 2 : 1]),
+  Writing: () => (settings.spellcheck ? 'Spellcheck on' : 'Spellcheck off'),
+  Saving: () => (settings.history ? 'Versions kept' : 'Versions off'),
+  Windows: () => (settings.quickNote ? 'Quick note on' : 'Quick note off'),
+  Online: () => (settings.autoUpdate ? 'Checks for updates' : 'Stays offline'),
+};
+let prefPart = 'Look';
 let clearArmed = false;
 let quickNoteOk = true;
 
@@ -1690,6 +2094,8 @@ async function clearHistory() {
   if (!clearArmed) { clearArmed = true; return renderPrefs(); }
   clearArmed = false;
   await api.historyClear();
+  draftsStale = true;
+  renderDays();
   flash('Earlier versions and closed drafts cleared');
   renderPrefs();
 }
@@ -1702,99 +2108,101 @@ function prefButton(label, id, onClick) {
   return b;
 }
 
+let prefsRound = 0;
 async function renderPrefs() {
-  const size = await api.historySize();
+  const round = ++prefsRound, size = await api.historySize();
+  if (round !== prefsRound) return;
   const box = prefsEl.querySelector('.groups');
   const focused = document.activeElement?.dataset?.id;
+  prefsEl.append(themesEl); // out of the way while the rest is rebuilt
+  themesEl.hidden = true;
+  const parts = $('#pref-list');
+  parts.textContent = '';
   box.textContent = '';
-  const section = title => {
-    const s = document.createElement('section');
-    const h = document.createElement('h3');
-    h.textContent = title;
-    s.append(h);
-    box.append(s);
-    return s;
-  };
   for (const [title, rows] of PREFS) {
-    const s = section(title);
+    const part = prefButton('', 'part-' + title, () => { prefPart = title; clearArmed = false; renderPrefs(); });
+    part.className = 'row' + (title === prefPart ? ' here' : '');
+    part.setAttribute('aria-expanded', title === prefPart);
+    for (const [cls, text] of [['n', title], ['dots', ''], ['r', PREF_NOW[title]()]]) part.append(Object.assign(document.createElement('span'), { className: cls, textContent: text }));
+    parts.append(part);
+    const s = document.createElement('section');
+    s.hidden = title !== prefPart;
+    box.append(s);
+    const heading = text => s.append(Object.assign(document.createElement('h3'), { textContent: text }));
+    if (title === 'Look') {
+      themesEl.hidden = false;
+      renderThemes();
+      s.append(themesEl);
+      heading('Type');
+      for (const [key, label] of [['font', 'Reading font'], ['codeFont', 'Code font']]) {
+        const row = document.createElement('div');
+        row.className = 'row pick';
+        const v = settings[key], name = key === 'codeFont' ? v || 'IBM Plex Mono' : v[0].toUpperCase() + v.slice(1);
+        const b = prefButton('Change', key, () => pickFont(key));
+        b.className = 'btn';
+        b.setAttribute('aria-label', `Change the ${label.toLowerCase()}`);
+        row.append(Object.assign(document.createElement('span'), { className: 'n', textContent: label }), Object.assign(document.createElement('span'), { className: 'val', textContent: name }), b);
+        s.append(row);
+      }
+      heading('Page');
+      const layouts = document.createElement('div');
+      layouts.className = 'seg segment';
+      layouts.setAttribute('role', 'group');
+      layouts.setAttribute('aria-label', 'Layout');
+      for (const l of ['classic', 'page', 'focus']) {
+        const b = prefButton(l, 'layout-' + l, () => { clearArmed = false; setLayout(l); renderPrefs(); });
+        b.setAttribute('aria-pressed', settings.layout === l);
+        b.classList.toggle('on', settings.layout === l);
+        layouts.append(b);
+      }
+      s.append(layouts);
+    } else heading(title);
     for (const [key, label] of rows) {
       const b = prefButton(label, key, () => togglePref(key));
       b.className = 'toggle';
       b.dataset.key = key;
       b.setAttribute('aria-pressed', !!settings[key]);
       s.append(b);
-      if (key === 'quickNote' && settings.quickNote && !quickNoteOk) {
-        const warn = document.createElement('p');
-        warn.className = 'warn';
-        warn.textContent = 'Another app is using Ctrl+Alt+N';
-        s.append(warn);
-      }
+      if (key === 'quickNote' && settings.quickNote && !quickNoteOk) s.append(Object.assign(document.createElement('p'), { className: 'warn', textContent: 'Another app is using Ctrl+Alt+N' }));
     }
     if (title === 'Windows') {
-      const row = document.createElement('div');
-      row.className = 'row';
-      row.append(prefButton('Open .txt files with Recto…', 'txt', async () => {
-        prefsEl.close();
+      const b = prefButton('Open .txt files with Recto…', 'txt', async () => {
         if (await api.setTxtApp()) toast('Pick Recto in the box Windows opens, then click Always.');
         else flash('That only works in the installed app');
-      }));
+      });
+      b.className = 'btn alone';
+      s.append(b);
+    }
+    if (title === 'Saving') {
+      const row = document.createElement('div');
+      row.className = 'row pick';
+      const clear = prefButton(clearArmed ? 'Click again to clear' : 'Clear', 'clear', clearHistory);
+      clear.className = 'btn clear';
+      clear.disabled = !size;
+      row.append(Object.assign(document.createElement('span'), { className: 'n used', textContent: `Versions and drafts use ${sizeLabel(size)}` }), clear);
       s.append(row);
     }
-    if (title !== 'Saving') continue;
-    const row = document.createElement('div');
-    row.className = 'row';
-    const used = document.createElement('span');
-    used.className = 'used';
-    used.textContent = `Earlier versions and drafts use ${sizeLabel(size)}`;
-    const clear = prefButton(clearArmed ? `Click again to clear ${sizeLabel(size)}` : 'Clear them', 'clear', clearHistory);
-    clear.className = 'clear';
-    clear.disabled = !size;
-    row.append(used, clear);
-    s.append(row);
   }
-  const look = section('Look');
-  const picks = document.createElement('div');
-  picks.className = 'row';
-  const away = fn => () => { prefsEl.close(); fn(); };
-  picks.append(
-    prefButton('Theme…', 'theme', away(openThemes)),
-    prefButton('Reading font…', 'font', away(() => pickFont('font'))),
-    prefButton('Code font…', 'codeFont', away(() => pickFont('codeFont'))),
-  );
-  const layouts = document.createElement('div');
-  layouts.className = 'row segment';
-  layouts.setAttribute('role', 'group');
-  layouts.setAttribute('aria-label', 'Layout');
-  for (const l of ['page', 'classic', 'focus']) {
-    const b = prefButton(l, 'layout-' + l, () => { clearArmed = false; setLayout(l); renderPrefs(); });
-    b.setAttribute('aria-pressed', settings.layout === l);
-    layouts.append(b);
-  }
-  const word = document.createElement('span');
-  word.className = 'word';
-  word.textContent = 'Layout';
-  layouts.prepend(word);
-  look.append(picks, layouts);
-  box.prepend(look); // what people come here for most
-  box.querySelector(`[data-id="${focused}"]`)?.focus();
+  prefsEl.querySelector(`[data-id="${focused}"]`)?.focus();
 }
 
-async function openPrefs() {
+async function openPrefs(part) {
+  if (typeof part === 'string') prefPart = part;
   clearArmed = false;
   quickNoteOk = !settings.quickNote || await api.quickNoteStatus();
   await renderPrefs();
-  if (!prefsEl.open) prefsEl.showModal();
-  prefsEl.focus(); // the panel, not its first switch: Tab goes there next
+  closePalette();
+  goSide('settings');
+  bringLeft();
+  prefsEl.focus(); // the page, not its first switch: Tab goes there next
+}
+function closePrefs() {
+  resting = 'files';
+  restLeft();
+  if (active) view.focus();
 }
 
-prefsEl.addEventListener('click', e => {
-  const r = prefsEl.getBoundingClientRect();
-  if (e.target === prefsEl && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) prefsEl.close();
-});
-// Theme and fonts open their own picker as the panel closes; leave the focus with them.
-prefsEl.addEventListener('close', () => { if (active && !themesEl.open && !paletteOpen()) view.focus(); });
-
-api.onSystemTheme(dark => { systemDark = dark; applySettings(); });
+api.onSystemTheme(dark => { systemDark = dark; applySettings(); if (resting === 'settings') renderPrefs(); });
 
 // ---------- first-run setup: a note to Recto ----------
 // Every pick applies straight away, so the note restyles itself as you write it.
@@ -1840,6 +2248,7 @@ setupEl.addEventListener('close', async () => {
 });
 
 // ---------- sidebar ----------
+async function chooseFolder() { const p = await api.folderDialog(); if (p) setFolder(p); }
 async function setFolder(p) {
   settings.folder = p;
   folderFiles = null;
@@ -1849,8 +2258,11 @@ async function setFolder(p) {
   if (p) {
     settings.recentFolders = [p, ...settings.recentFolders.filter(x => x.toLowerCase() !== p.toLowerCase())].slice(0, 10);
     api.saveSettings({ recentFolders: settings.recentFolders });
-    renderRecent();
-    if (!settings.sidebar) setSetting('sidebar', true);
+    settings.leftHidden = false;
+    api.saveSettings({ leftHidden: false });
+    setWhere('folder');
+    if (resting !== 'files') goSide('files');
+    layoutLeft();
     loadFolderFiles();
   }
   renderSidebar();
@@ -1867,22 +2279,33 @@ api.onFolderChanged(() => { folderStale = true; renderSidebar(); });
 
 let sidebarToken = 0;
 async function renderSidebar() {
-  if (!settings.sidebar || zen) return;
+  if (settings.where !== 'folder') return;
   const token = ++sidebarToken;
   const frag = document.createDocumentFragment();
   if (!settings.folder) {
     const empty = document.createElement('div');
     empty.className = 'side-empty';
     const b = document.createElement('button');
+    b.className = 'btn';
     b.textContent = 'Open a folder';
-    b.addEventListener('click', async () => { const p = await api.folderDialog(); if (p) setFolder(p); });
+    b.addEventListener('click', chooseFolder);
     empty.append(b);
+    if (settings.recentFolders.length) empty.append(Object.assign(document.createElement('h3'), { textContent: 'Folders you had open' }));
+    for (const p of settings.recentFolders) {
+      const row = document.createElement('button');
+      row.className = 'row';
+      row.title = p;
+      for (const [cls, text] of [['n', basename(p) || p], ['dots', ''], ['r', nearby(p)]]) row.append(Object.assign(document.createElement('span'), { className: cls, textContent: text }));
+      row.addEventListener('click', () => openFolder(p));
+      empty.append(row);
+    }
     frag.append(empty);
   } else {
     const head = document.createElement('div');
     head.className = 'side-head';
-    head.textContent = basename(settings.folder);
-    head.title = settings.folder;
+    const change = Object.assign(document.createElement('button'), { className: 'btn', textContent: 'Change', title: 'Open a different folder' });
+    change.addEventListener('click', openRecentFolder);
+    head.append(Object.assign(document.createElement('span'), { className: 'n', textContent: basename(settings.folder) || settings.folder, title: settings.folder }), change);
     frag.append(head);
     const tree = document.createElement('div');
     tree.className = 'tree';
@@ -1890,11 +2313,11 @@ async function renderSidebar() {
     frag.append(tree);
   }
   if (token !== sidebarToken) return;
-  const keep = sidebarEl.querySelector('.tree')?.scrollTop || 0;
+  const keep = sidebarEl.scrollTop, focused = sidebarEl.contains(document.activeElement) && document.activeElement.title;
   sidebarEl.textContent = '';
   sidebarEl.append(frag);
-  const tree = sidebarEl.querySelector('.tree');
-  if (tree) tree.scrollTop = keep;
+  sidebarEl.scrollTop = keep;
+  if (focused) [...sidebarEl.querySelectorAll('.row')].find(r => r.title === focused)?.focus();
 }
 
 async function addEntries(parent, dir, depth, token) {
@@ -1905,6 +2328,7 @@ async function addEntries(parent, dir, depth, token) {
     row.className = 'row' + (e.dir ? ' dir' : '') + (active?.path === e.path ? ' current' : '');
     if (e.dir && expanded.has(e.path)) row.classList.add('open');
     row.style.paddingLeft = 14 + depth * 14 + 'px';
+    if (e.dir) row.setAttribute('aria-expanded', expanded.has(e.path));
     row.textContent = e.name;
     row.title = e.path;
     row.addEventListener('contextmenu', ev => {
@@ -1919,7 +2343,7 @@ async function addEntries(parent, dir, depth, token) {
       if (e.dir) {
         if (expanded.has(e.path)) expanded.delete(e.path); else expanded.add(e.path);
         renderSidebar();
-      } else openPath(e.path);
+      } else { if (leftOver) restLeft(); openPath(e.path); }
     });
     parent.append(row);
     if (e.dir && expanded.has(e.path)) await addEntries(parent, e.path, depth + 1, token);
@@ -1939,6 +2363,8 @@ function schedulePreview() {
 function layoutPreview() {
   const on = previews(active);
   document.body.classList.toggle('with-preview', on);
+  layoutLeft();
+  lineUp();
   if (on) renderPreview();
   renderStatus(); // the word count moves to the page's foot, and back
 }
@@ -2092,13 +2518,13 @@ function closeMenu() {
   delete menuEl.dataset.owner;
 }
 
-// The Export and tab-list buttons toggle their own menus, so a click on it doesn't count as clicking away.
-window.addEventListener('mousedown', e => { if (!menuEl.contains(e.target) && !e.target.closest?.('#tools .export, #tablist')) closeMenu(); }, true);
+// The Export button toggles its own menu, so a click on it doesn't count as clicking away.
+window.addEventListener('mousedown', e => { if (!menuEl.contains(e.target) && !e.target.closest?.('#tools .export')) closeMenu(); }, true);
 
 // ---------- tool buttons: a few labelled shortcuts that fit the open file ----------
 const toolsEl = $('#tools');
 const ICONS = {
-  find: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   preview: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
   split: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
@@ -2132,12 +2558,12 @@ function renderTools() {
   const svg = d?.view === 'image' && /\.svg$/i.test(d.path);
   // [icon, label, shortcut, run, on]
   const tools = svg ? [['json', 'Edit as text', '', () => editAsText(d)]] : !d || d.view ? [] : [
-    ['find', 'Find', 'Ctrl+F', findInTab],
     note && !csv && ['preview', 'Preview', 'Ctrl+Shift+M', togglePreview, settings.preview],
     csv && ['table', 'Table', '', toggleTable, showsViewer(d)],
     csv && ['json', 'To JSON', '', () => convert(csvToJson, 'json')],
     !note && !csv && ['split', 'Split', '', () => (splitDoc ? setSplit(null) : splitPicker()), !!splitDoc],
     ['export', 'Export', 'Ctrl+Shift+E', null],
+    ['copy', 'Copy all', '', copyAll],
   ].filter(Boolean);
   // Only rebuild when the set changes, since the status bar calls this on every keystroke.
   const key = tools.map(t => t[1] + (t[4] ? '+' : '')).join();
@@ -2158,8 +2584,6 @@ function renderTools() {
 }
 window.addEventListener('blur', closeMenu);
 window.addEventListener('resize', closeMenu);
-// A narrower window can push the active tab out of sight.
-window.addEventListener('resize', () => tabsEl.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
 document.addEventListener('scroll', e => { if (e.target !== menuEl) closeMenu(); }, true);
 
 // Recto's only trip to the internet: GitHub's release files. Main downloads a newer version by itself.
@@ -2172,6 +2596,11 @@ async function checkForUpdates() {
 }
 api.onUpdateReady(v => toast(`Recto ${v} is ready. It'll install when you close Recto.`));
 api.onUpdateFailed(() => toast("The update didn't finish downloading. Try Check for updates again in a bit."));
+
+function copyAll() {
+  if (!active || active.view) return flash('Nothing to copy here');
+  navigator.clipboard.writeText(textOf(active).sliceString(0, undefined, '\r\n')).then(() => flash('Copied'));
+}
 
 function copyPath(p) {
   navigator.clipboard.writeText(p).then(() => flash('Path copied'));
@@ -2201,7 +2630,7 @@ function tabMenu(d, x, y) {
     d === splitDoc ? { label: 'Close split view', run: () => setSplit(null) } : !d.view && { label: 'Show beside current tab', run: () => setSplit(d) },
     { label: 'Close', key: 'Ctrl+W', run: () => closeDoc(d) },
     { label: 'Close others', run: () => closeEach(docs.filter(t => t !== d)) },
-    i < docs.length - 1 && { label: 'Close tabs to the right', run: () => closeEach(docs.slice(i + 1)) },
+    i < docs.length - 1 && { label: 'Close the ones after it', run: () => closeEach(docs.slice(i + 1)) },
     '-',
     d.path && { label: 'Copy path', run: () => copyPath(d.path) },
     d.path && { label: 'Show in File Explorer', run: () => api.reveal(d.path) },
@@ -2233,114 +2662,96 @@ function openFindInFiles({ notes = false } = {}) {
   });
 }
 
-async function searchNotes(q) {
-  const open = searchOpenDocs(q);
-  const shut = settings.recent.filter(p => !docs.some(d => samePath(d.path, p)));
-  const [files, drafts] = await Promise.all([api.searchFiles(shut, q), api.listDrafts()]);
+async function searchNotes(q, { loose = false, folder = false } = {}) {
+  const open = searchOpenDocs(q, loose);
+  const paths = [...settings.recent, ...(folder && folderFiles || [])], seen = new Set(docs.filter(d => d.path).map(d => d.path.toLowerCase()));
+  const shut = paths.filter(p => { const k = p.toLowerCase(), first = !seen.has(k); seen.add(k); return first; });
+  const [files, kept] = await Promise.all([api.searchFiles(shut, q, loose), api.listDrafts()]);
   if (!files) return null; // a newer search took over
-  const kept = drafts.flatMap(draft => linesWith(draft.text.split('\n'), q).map(h => ({ ...h, draft })));
-  return [...open, ...files, ...kept].slice(0, 300);
+  const inDrafts = kept.flatMap(draft => linesWith(draft.text.split('\n'), q, loose).map(h => ({ ...h, draft })));
+  return [...open, ...inDrafts, ...files].slice(0, 300);
 }
 
-function linesWith(list, q) {
-  const fold = q === q.toLowerCase();
-  return list.map((text, i) => ({ line: i + 1, col: (fold ? text.toLowerCase() : text).indexOf(q), text: text.slice(0, 300) })).filter(h => h.col >= 0);
+function linesWith(list, q, loose) {
+  const match = matcher(q, loose);
+  return list.map((text, i) => ({ line: i + 1, hits: match(text), text: text.slice(0, 2000) })).filter(h => h.hits);
 }
 
-function searchOpenDocs(q) {
-  const fold = q === q.toLowerCase();
-  const out = [];
-  for (const d of docs) {
+function searchOpenDocs(q, loose) {
+  const match = matcher(q, loose), out = [];
+  for (const d of [...docs].sort((a, b) => (b === active) - (a === active))) {
     if (d.view) continue;
     const doc = textOf(d);
-    for (let n = 1; n <= doc.lines && out.length < 300; n++) {
-      const text = doc.line(n).text;
-      const col = (fold ? text.toLowerCase() : text).indexOf(q);
-      if (col >= 0) out.push({ doc: d, path: d.path, line: n, col, text: text.slice(0, 300) });
+    let n = 0;
+    for (const text of doc.iterLines()) {
+      if (out.length >= 300) break;
+      n++;
+      const hits = match(text);
+      if (hits) out.push({ doc: d, path: d.path, line: n, hits, text: text.slice(0, 2000) });
     }
   }
   return out;
 }
 
-function matchItems(hits, q) {
-  return hits.map(h => {
-    const lead = h.text.length - h.text.trimStart().length;
-    const at = h.col - lead;
-    const where = h.draft ? `closed draft, ${whenLabel(h.draft.time)}` : h.path ? (settings.folder ? relativeTo(settings.folder, h.path) : basename(h.path)) : docName(h.doc);
-    return {
-      label: h.text.trim(),
-      hits: Array.from({ length: q.length }, (_, i) => at + i),
-      detail: h.draft ? where : `${where}:${h.line}`,
-      run: async () => {
-        if (h.draft) openDraft(h.draft);
-        else if (h.doc) activate(h.doc);
-        else if (!(await openPath(h.path))) return;
-        if (showsViewer(active)) { if (active.view) return; toggleTable(); }
-        const line = view.state.doc.line(Math.min(h.line, view.state.doc.lines));
-        const from = Math.min(line.from + h.col, line.to);
-        view.dispatch({ selection: { anchor: from, head: Math.min(from + q.length, line.to) }, effects: EditorView.scrollIntoView(from, { y: 'center' }) });
-        view.focus();
-      },
-    };
-  });
+// One row for each line that matched, under the name of its file. `each`: at most this many a file.
+function matchItems(hits, q, { each = Infinity } = {}) {
+  const count = new Map(), out = [];
+  for (const h of hits) {
+    const key = h.doc?.id ?? h.draft?.id ?? h.path.toLowerCase(), n = (count.get(key) || 0) + 1;
+    count.set(key, n);
+    if (n > each) continue;
+    const s = snippet(h.text, h.hits);
+    out.push({
+      label: s.text, hits: s.hits, line: h.line, key2: key, group: 'Words you wrote',
+      file: h.draft ? h.draft.title || noteName(h.draft.text.split('\n', 6)) || 'untitled' : h.doc ? docName(h.doc) : settings.folder && h.path.toLowerCase().startsWith(settings.folder.toLowerCase() + '\\') ? relativeTo(settings.folder, h.path) : basename(h.path),
+      state: h.doc ? (h.doc === active ? 'This file' : 'Open') : h.draft ? 'Closed draft' : agoLabel(settings.recentAt[h.path.toLowerCase()]),
+      preview: () => peek({ doc: h.doc, path: h.path, draft: h.draft, line: h.line, hits: h.hits }),
+      run: () => openHit(h),
+    });
+  }
+  // The rest of a file's matches are one press away: it opens with Find already filled in.
+  for (const [key, n] of count) if (n > each) {
+    const at = out.findLastIndex(i => i.key2 === key), h = hits.find(x => (x.doc?.id ?? x.draft?.id ?? x.path.toLowerCase()) === key);
+    out.splice(at + 1, 0, { label: `${n - each} more in this file`, group: out[at].group, file: out[at].file, state: out[at].state, key2: key, run: async () => { if (await openHit(h)) findWords(q); } });
+  }
+  return out;
+}
+
+async function openHit(h) {
+  if (h.draft) openDraft(h.draft);
+  else if (h.doc) activate(h.doc);
+  else if (!(await openPath(h.path))) return false;
+  if (showsViewer(active)) { if (active.view) return false; toggleTable(); }
+  const line = view.state.doc.line(Math.min(h.line, view.state.doc.lines)), at = c => Math.min(line.from + c, line.to);
+  const d = active, go = () => { if (d === active) view.dispatch({ selection: { anchor: at(h.hits[0][0]), head: at(h.hits[0][1]) }, effects: EditorView.scrollIntoView(at(h.hits[0][0]), { y: 'center' }) }); };
+  go();
+  requestAnimationFrame(go); // after activate() has put the scroll back
+  view.focus();
+  return true;
+}
+
+function findWords(q) {
+  openSearchPanel(view);
+  view.dispatch({ effects: setSearchQuery.of(new SearchQuery({ search: q.split(/\s+/)[0], literal: true })) });
 }
 
 // ---------- empty state ----------
-const rowOf = b => { const li = document.createElement('li'); li.append(b); return li; };
 // The last folder is the part that tells two files apart. The whole path is on hover.
 const nearby = p => dirname(p).split('\\').filter(Boolean).at(-1) || '';
-function renderRecent() {
-  const box = $('#recent');
-  const ul = box.querySelector('ul');
-  ul.textContent = '';
-  for (const p of settings.recent.slice(0, 6)) {
-    const li = document.createElement('button');
-    li.title = p;
-    const name = document.createElement('span');
-    name.textContent = basename(p);
-    const dir = document.createElement('span');
-    dir.className = 'dir';
-    dir.textContent = nearby(p);
-    li.append(name, dir);
-    li.addEventListener('click', () => openPath(p));
-    ul.append(rowOf(li));
-  }
-  box.hidden = !ul.children.length;
-
-  const fbox = $('#recent-folders');
-  const ful = fbox.querySelector('ul');
-  ful.textContent = '';
-  for (const p of settings.recentFolders.slice(0, 3)) {
-    const li = document.createElement('button');
-    li.title = p;
-    const name = document.createElement('span');
-    name.textContent = basename(p);
-    const dir = document.createElement('span');
-    dir.className = 'dir';
-    dir.textContent = nearby(p);
-    li.append(name, dir);
-    li.addEventListener('click', () => openFolder(p));
-    ful.append(rowOf(li));
-  }
-  fbox.hidden = !ful.children.length;
-}
-
 // A folder that's gone gets dropped from the list instead of failing every time.
 async function openFolder(p) {
   const r = await api.readFile(p);
   if (r.dir) return setFolder(p);
   settings.recentFolders = settings.recentFolders.filter(x => x.toLowerCase() !== p.toLowerCase());
   api.saveSettings({ recentFolders: settings.recentFolders });
-  renderRecent();
+  renderSidebar();
   toast(`${basename(p)}: that folder isn't there any more.`);
 }
 
 function openRecentFolder() {
-  const list = settings.recentFolders.map(p => ({ label: p, detail: p === settings.folder ? 'current' : '', run: () => openFolder(p) }));
-  openPalette({
-    placeholder: list.length ? 'Open a recent folder' : 'No recent folders yet. Use Open folder…',
-    source: q => rank(list, q),
-  });
+  const list = settings.recentFolders.map(p => ({ label: basename(p) || p, title: p, detail: p === settings.folder ? 'current' : nearby(p), group: 'Folders you had open', run: () => openFolder(p) }));
+  const other = [{ label: 'Choose another folder…', group: 'Or', run: chooseFolder }, settings.folder && { label: 'Close this folder', group: 'Or', run: () => setFolder(null) }].filter(Boolean);
+  openPalette({ placeholder: 'Open a folder', source: q => [...rank(list, q), ...rank(other, q)] });
 }
 
 // ---------- save when Recto loses focus ----------
@@ -2351,18 +2762,18 @@ window.addEventListener('blur', () => {
 // ---------- shortcuts ----------
 function showShortcuts() {
   const list = [
-    ['Ctrl+P', 'Go to file ( : line, @ symbol)'], ['Ctrl+Shift+P', 'Commands'], ['Ctrl+N / O / S', 'New, open, save'],
+    ['Ctrl+P', 'Find a file, or words you wrote ( : line, @ symbol, > command)'], ['Ctrl+Shift+P', 'Commands'], ['Ctrl+N / O / S', 'New, open, save'],
     ['Ctrl+W', 'Close tab'], ['Ctrl+Shift+T', 'Reopen closed tab'], ['Ctrl+Tab', 'Next tab'], ['Ctrl+1–9', 'Jump to tab'],
     ['Ctrl+F / H', 'Find, replace'], ['Ctrl+Shift+F', 'Find in folder, or search your notes'], ['Ctrl+D', 'Select next match'], ['Ctrl+Shift+L', 'Cursor on each line'],
     ['Alt+drag', 'Column select'], ['Ctrl+Shift+D', 'Duplicate line'], ['Ctrl+Shift+K', 'Delete line'],
     ['Ctrl+Shift+↑ ↓', 'Move line'], ['Ctrl+/', 'Toggle comment'], ['Ctrl+J', 'Join lines'], ['Ctrl+L', 'Select line'],
-    ['Ctrl+G / R', 'Go to line, symbol'], ['Ctrl+B / Ctrl+K B', 'Sidebar'], ['Ctrl+B / I', 'Bold, italic (Markdown)'], ['Ctrl+Shift+M', 'Preview'],
+    ['Ctrl+G / R', 'Go to line, symbol'], ['Ctrl+B / Ctrl+K B', 'Left page'], ['Ctrl+B / I', 'Bold, italic (Markdown)'], ['Ctrl+Shift+M', 'Preview'],
     ['Ctrl+K Z / F11', 'Focus mode'], ['Ctrl+,', 'Settings'], ['Alt+Z', 'Word wrap'], ['Ctrl+= / - / 0', 'Zoom'], ['Ctrl+Shift+E', 'Export or print'],
   ];
   openPalette({ placeholder: 'Keyboard shortcuts', source: q => rank(list.map(([k, label]) => ({ label, key: k, run: () => view.focus() })), q) });
 }
 
-// Markdown bold/italic: only while typing in a Markdown tab, so Ctrl+B stays "sidebar" everywhere else.
+// Markdown bold/italic: only while typing in a Markdown tab, so Ctrl+B stays "left page" everywhere else.
 const isMdEditing = () => active?.lang === 'markdown' && !showsViewer(active) && view.hasFocus;
 function mdMark(mark) {
   const { from, to } = view.state.selection.main;
@@ -2401,13 +2812,13 @@ $('#editor').addEventListener('paste', e => {
 let chord = 0;
 const chordKeys = {
   z: toggleZen,
-  b: () => setSetting('sidebar', !settings.sidebar),
+  b: toggleLeft,
   u: () => text(s => s.toUpperCase()),
   l: () => text(s => s.toLowerCase()),
 };
 
 window.addEventListener('keydown', e => {
-  if (paletteOpen() || document.querySelector('dialog[open]')) return;
+  if ((paletteOpen() && !paletteIdle()) || document.querySelector('dialog[open]')) return;
   if (!menuEl.hidden) { menuKey(e); if (e.defaultPrevented || ['Shift', 'Control', 'Alt', 'ContextMenu'].includes(e.key)) return; }
   const k = e.key.toLowerCase();
   const ctrl = e.ctrlKey || e.metaKey;
@@ -2422,12 +2833,12 @@ window.addEventListener('keydown', e => {
   let run = null;
   if (ctrl && !e.altKey) {
     if (e.shiftKey) {
-      run = { p: openCommands, f: openFindInFiles, s: () => save(active, { as: true }), t: reopenClosed, e: openExport, m: togglePreview, tab: () => cycle(-1) }[k];
+      run = { p: () => openCommands(), f: () => openFindInFiles(), s: () => save(active, { as: true }), t: reopenClosed, e: openExport, m: togglePreview, tab: () => cycle(-1) }[k];
     } else {
       run = {
         n: newFile, o: openDialog, s: () => save(), w: closeActive, p: () => openGoTo(),
         g: () => openGoTo(':'), r: () => openGoTo('@'),
-        b: isMdEditing() ? () => mdMark('**') : () => setSetting('sidebar', !settings.sidebar), i: isMdEditing() && (() => mdMark('*')),
+        b: isMdEditing() ? () => mdMark('**') : toggleLeft, i: isMdEditing() && (() => mdMark('*')),
         f: active && findInTab, h: active && findInTab,
         ',': openPrefs, tab: () => cycle(1), pagedown: () => cycle(1), pageup: () => cycle(-1), j: joinLines,
         '=': () => zoom(1), '+': () => zoom(1), '-': () => zoom(-1), 0: () => zoom(0),
@@ -2441,7 +2852,11 @@ window.addEventListener('keydown', e => {
   else if (e.key === 'F9') run = () => lines(ls => [...ls].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
   else if (e.key === 'F11') run = toggleZen;
   else if (e.key === 'Escape' && active?.compare) run = closeCompare;
+  else if (e.key === 'Escape' && resting === 'settings') run = closePrefs;
+  else if (e.key === 'Escape' && leftOver && !paletteOpen() && resting === 'files') run = () => { restLeft(); view.focus(); };
   else if (e.key === 'Escape' && zen && !document.querySelector('.cm-panel')) run = toggleZen;
+  // Nothing open: just start typing, and it's a new note.
+  else if (!active && !ctrl && !e.altKey && e.key.length === 1 && !leftEl.contains(e.target)) newFile();
   if (run) { e.preventDefault(); e.stopPropagation(); run(); }
 }, true);
 
@@ -2450,16 +2865,18 @@ window.addEventListener('wheel', e => {
 }, { passive: false });
 
 // The list's own box still has the focus for a moment after it's hidden, and typing would go into it.
-document.addEventListener('palette-closed', () => { if (active && (document.activeElement === document.body || $('#palette').contains(document.activeElement))) view.focus(); });
-
-$('#brand').addEventListener('click', openCommands);
-emptyEl.addEventListener('click', e => {
-  const act = e.target.closest('[data-act]')?.dataset.act;
-  if (act === 'new') newFile();
-  if (act === 'open') openDialog();
-  if (act === 'goto') openGoTo();
-  if (act === 'commands') openCommands();
+// Picked or cancelled with the box still focused: a left page that was only out for the list goes away again.
+document.addEventListener('palette-closed', () => {
+  hidePeek();
+  peeks.clear();
+  if (leftOver && resting === 'files' && $('#palette').contains(document.activeElement)) leftOver = false;
+  layoutLeft();
+  renderSide();
+  if (document.activeElement !== document.body && !$('#palette').contains(document.activeElement)) return;
+  if (active) view.focus(); else document.activeElement.blur();
 });
+
+emptyEl.addEventListener('click', newFile);
 
 // ---------- start ----------
 function openWelcome() {
@@ -2473,7 +2890,8 @@ function openWelcome() {
   settings = { ...settings, ...st.settings };
   if (!TONES.some(([t]) => t === settings.tone)) settings.tone = 'mono'; // Cloud and Slate became White and Black in 1.0
   systemDark = st.systemDark;
-  $('#version').textContent = 'v' + st.version;
+  if (st.settings.where === undefined && st.settings.sidebar && settings.folder) settings.where = 'folder'; // the sidebar, before 1.0
+  version = st.version;
   applySettings();
   await restoreSession(st.session);
   restored = true;
@@ -2483,7 +2901,7 @@ function openWelcome() {
   // A blank start opens a fresh page even when unsaved drafts came back, unless a file was opened.
   if (settings.startBlank && !st.opened) newFile();
   else if (!settings.setupDone && !docs.length) openWelcome();
-  else if (!active) activate(null);
+  if (!active) activate(null);
   document.body.classList.add('ready');
   if (st.lost) lostNote(st.lost);
   api.quickReady();
@@ -2500,5 +2918,5 @@ window.__recto = {
   undo: () => undo(view), settings: () => settings, pickEncoding, openFindInFiles, tabMenu,
   exportAs, printDoc, openExport, convert, csvToJson, jsonToCsv, openThemes, pickTheme, setLayout, toggleZen, toggleTable,
   toggleLineNums, restoreSession, openSetup, checkForUpdates, setSplit, side, setLanguage,
-  compareWith, closeCompare, readAs, openDrafts, togglePreview, docName, restoreCompare, compareSaved, compareTab, openHistory, openPrefs, activate,
+  compareWith, closeCompare, toggleLeft, openGoTo, openCommands, readAs, openDrafts, togglePreview, docName, restoreCompare, compareSaved, compareTab, openHistory, openPrefs, activate,
 };

@@ -9,6 +9,7 @@ const { wordsFile } = require('./words-file');
 const { keepDraft, listDrafts, dropDraft } = require('./drafts');
 const { zip, docxText } = require('./zip');
 const { menuCommands } = require('./winmenu');
+const matcher = require('./match');
 const { execFile } = require('child_process');
 const { randomUUID } = require('crypto');
 
@@ -77,6 +78,7 @@ function showMain() {
   win.focus();
 }
 
+const BAR = 40; // the window buttons
 function createWindow() {
   const settings = readJson(settingsFile, {});
   const b = { ...settings.bounds };
@@ -92,7 +94,7 @@ function createWindow() {
     show: false,
     backgroundColor: c.bg,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: c.bg, symbolColor: c.fg, height: 38 },
+    titleBarOverlay: { color: c.bg, symbolColor: c.fg, height: BAR },
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -190,7 +192,7 @@ const keepQuick = next => { try { const r = quickStore.save(next); if (r !== tru
 function quickLook() {
   const s = readJson(settingsFile, {});
   const dark = s.theme === 'dark' || (s.theme !== 'light' && nativeTheme.shouldUseDarkColors);
-  return { dark, tone: s.tone || 'mono', paper: s.paper || '', ink: s.ink || '', font: s.font || 'serif', fontSize: s.fontSize || 14, spellcheck: s.spellcheck !== false };
+  return { dark, tone: s.tone || 'mono', paper: s.paper || '', ink: s.ink || '', font: s.font || 'sans', fontSize: s.fontSize || 17, spellcheck: s.spellcheck !== false };
 }
 
 function makeQuick() {
@@ -363,7 +365,7 @@ ipcMain.on('session:saveSync', (e, session) => {
 
 ipcMain.handle('window:theme', (_e, { bg, fg }) => {
   if (!win) return;
-  win.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 38 });
+  win.setTitleBarOverlay({ color: bg, symbolColor: fg, height: BAR });
   win.setBackgroundColor(bg);
 });
 
@@ -390,13 +392,13 @@ function readError(err) {
 }
 
 // `asText` opens a picture that's really text (an .svg you're editing) as text. `encoding` is the one to expect (see decode).
-function readFile(p, { asText = false, encoding, exact } = {}) {
+function readFile(p, { asText = false, encoding, exact, max = MAX_BYTES } = {}) {
   try {
     const host = /^[\\/]{2}([^\\/]+)/.exec(p);
     if (host) servers.add(host[1].toLowerCase());
     const st = fs.statSync(p);
     if (st.isDirectory()) return { path: p, dir: true };
-    if (st.size > MAX_BYTES) return { path: p, error: 'That file is over 50 MB, which is too big for Recto.' };
+    if (st.size > max) return { path: p, error: 'That file is over 50 MB, which is too big for Recto.' };
     const ext = path.extname(p).slice(1).toLowerCase();
     if (!asText && IMAGES.has(ext)) return { path: p, view: 'image', mtime: st.mtimeMs };
     if (!asText && ext === 'pdf') return { path: p, view: 'pdf', url: require('url').pathToFileURL(p).href, mtime: st.mtimeMs };
@@ -539,11 +541,10 @@ function watchFolder(root) {
 // Find in files. A newer search makes the older one give up.
 let searchId = 0;
 ipcMain.handle('folder:search', (_e, root, query) => searchFiles(listFiles(root), query));
-ipcMain.handle('files:search', (_e, paths, query) => searchFiles(paths, query));
-async function searchFiles(files, query) {
+ipcMain.handle('files:search', (_e, paths, query, loose) => searchFiles(paths, query, loose));
+async function searchFiles(files, query, loose) {
   const id = ++searchId;
-  // Smart case: an all lower case query ignores case.
-  const fold = query === query.toLowerCase();
+  const match = matcher(query, loose);
   const out = [];
   for (const f of files) {
     if (id !== searchId) return null;
@@ -557,13 +558,33 @@ async function searchFiles(files, query) {
     if (r.binary) continue;
     const lines = r.content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
-      const col = (fold ? lines[i].toLowerCase() : lines[i]).indexOf(query);
-      if (col < 0) continue;
-      out.push({ path: f, line: i + 1, col, text: lines[i].slice(0, 300) });
+      const hits = match(lines[i]);
+      if (!hits) continue;
+      out.push({ path: f, line: i + 1, hits, text: lines[i].slice(0, 2000) });
       if (out.length >= 300) return out;
     }
   }
   return out;
+}
+
+// The top of each file, for the list on the left page: its first words and its shape.
+ipcMain.handle('files:heads', (_e, paths) => Promise.all(paths.slice(0, 60).map(fileHead)));
+async function fileHead(p) {
+  if (/^[\\/]{2}/.test(p)) return { path: p }; // a network drive can take seconds to answer
+  let h;
+  try {
+    h = await fs.promises.open(p);
+    const st = await h.stat();
+    if (!st.isFile()) return { path: p, missing: true };
+    let buf = Buffer.alloc(Math.min(st.size, 4000));
+    await h.read(buf, 0, buf.length, 0);
+    // Stop at a whole line, so half a letter at the cut doesn't throw off the encoding.
+    if (st.size > buf.length) { const wide = buf[0] === 0xff || buf[0] === 0xfe, end = buf.lastIndexOf(10); if (!wide && end > 0) buf = buf.subarray(0, end); }
+    const r = decode(buf);
+    return { path: p, mtime: st.mtimeMs, text: r.binary ? '' : r.content.replace(/\r\n?/g, '\n') };
+  } catch (err) {
+    return { path: p, missing: err.code === 'ENOENT' };
+  } finally { await h?.close().catch(() => {}); }
 }
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));

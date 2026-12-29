@@ -39,7 +39,7 @@ export function relUrl(from, to) {
 // A font name picked from the list, or one of the three built-in styles.
 export const FONTS = {
   serif: "'Sitka Text', Georgia, Cambria, serif",
-  sans: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
+  sans: "'Segoe UI Variable Text', 'Segoe UI', 'Yu Gothic UI', system-ui, sans-serif",
   mono: 'var(--font-mono)',
 };
 export const readStack = f => FONTS[f] || (f ? `"${f}", ${FONTS.serif}` : FONTS.serif);
@@ -243,4 +243,46 @@ export function whenLabel(time, now = new Date()) {
   if (days === 1) return `Yesterday ${clock}`;
   const month = t.toLocaleString('en-GB', { month: 'short' });
   return `${t.getDate()} ${month}${t.getFullYear() === now.getFullYear() ? '' : ' ' + t.getFullYear()} ${clock}`;
+}
+
+const dayStart = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+const daysAgo = (time, now) => Math.round((dayStart(now) - dayStart(new Date(time))) / 864e5);
+
+// A short 'when' for a list: '2:14 pm', 'yesterday', 'Thu', '3 Dec', '3 Dec 2025'.
+export function agoLabel(time, now = new Date()) {
+  if (!time) return '';
+  const t = new Date(time), days = daysAgo(time, now);
+  if (days <= 0) return `${t.getHours() % 12 || 12}:${String(t.getMinutes()).padStart(2, '0')} ${t.getHours() < 12 ? 'am' : 'pm'}`;
+  if (days === 1) return 'yesterday';
+  if (days < 7) return t.toLocaleString('en-GB', { weekday: 'short' });
+  return `${t.getDate()} ${t.toLocaleString('en-GB', { month: 'short' })}${t.getFullYear() === now.getFullYear() ? '' : ' ' + t.getFullYear()}`;
+}
+
+// The heading a file goes under in the list. No time means Recto opened it before it kept them.
+export function dayGroup(time, now = new Date()) {
+  if (!time) return 'Earlier';
+  const days = daysAgo(time, now);
+  return days <= 0 ? 'Earlier today' : days === 1 ? 'Yesterday' : days < 7 ? 'This week' : days < 31 ? 'This month' : 'Earlier';
+}
+
+// The first words worth showing under a file's name: not its heading, not the line its name came from.
+export function firstWords(lines, name = '') {
+  for (const line of lines) {
+    if (/^\s*#{1,6}\s/.test(line)) continue;
+    const t = line.replace(/^[\s>*+•・\-/]+(\[[ xX]\]\s*)?/, '').replace(/[*_`]+/g, '').trim();
+    if (!/[\p{L}\p{N}]/u.test(t) || (name && noteName([line]) === name)) continue;
+    return t.length > 90 ? t.slice(0, 89).trimEnd() + '…' : t;
+  }
+  return '';
+}
+
+// A long line cut down to the part round the match. Gives the text and where the matches are in it.
+export function snippet(text, hits, max = 84) {
+  const lead = text.length - text.trimStart().length, first = hits[0][0];
+  let from = lead;
+  if (first - lead > 30) { const gap = text.indexOf(' ', first - 26); from = gap >= 0 && gap < first ? gap + 1 : first - 26; }
+  const body = text.slice(from, from + max).trimEnd(), pre = from > lead ? '…' : '';
+  const out = [];
+  for (const [a, b] of hits) for (let i = a; i < b; i++) if (i >= from && i < from + body.length) out.push(i - from + pre.length);
+  return { text: pre + body + (from + max < text.trimEnd().length ? '…' : ''), hits: out };
 }
