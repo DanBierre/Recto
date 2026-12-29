@@ -10,7 +10,7 @@ import { lineNumbers, highlightActiveLineGutter } from '@codemirror/view';
 import { foldGutter, ensureSyntaxTree } from '@codemirror/language';
 import { LANGUAGES, languageLabel } from './languages.js';
 import { openPalette, closePalette, paletteOpen, refreshPalette } from './palette.js';
-import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl } from './util.js';
+import { detectEol, detectIndent, basename, dirname, relativeTo, fuzzy, languageFor, countWords, countChars, mixedEol, markToggle, imageName, sizeLabel, whenLabel, saveFilters, withExtension, noteName, smallestEdit, relUrl, readStack } from './util.js';
 import { docHtml, docxParts, markdownText, parseCsv, csvToJson, jsonToCsv, formatJson, bodyHtml, PAGE } from './export.js';
 
 const api = window.recto;
@@ -27,7 +27,7 @@ let settings = {
   theme: 'system', fontSize: 14, wrap: false, lineNums: true, sidebar: false, preview: false,
   folder: null, recent: [], recentFolders: [], codeFont: '', trimOnSave: true, spellcheck: true, showWhitespace: false, saveOnBlur: false, tone: 'warm',
   layout: 'classic', prevLayout: 'classic', font: 'serif', proseLineNums: false, startBlank: false,
-  history: true, quickNote: true, autoUpdate: true,
+  history: true, quickNote: true, background: false, autoUpdate: true,
   keepDrafts: true, measure: true, quietMarks: true, webImages: false,
 };
 let systemDark = false;
@@ -591,12 +591,26 @@ api.onOpenFiles(async paths => {
   if (!restored) { waiting.push(...paths); return; }
   for (const p of paths) await openPath(p);
 });
-// Ctrl+Alt+N from anywhere: clear whatever is in the way and start a fresh note.
-api.onQuickNote(() => {
-  document.querySelectorAll('dialog[open]:not(#setup)').forEach(d => d.close()); // closing setup would mark first run done
-  closePalette();
-  closeMenu();
-  newFile();
+// Quick notes (Ctrl+Alt+N, from anywhere) come in as tabs. Main keeps its copy until they're in the session on disk.
+const noteIds = new Set(); // a note offered twice is still one tab
+let untold = [];
+api.onQuickNotes((notes, front, lost) => {
+  if (lost) lostNote(lost, 'your last quick note');
+  let last = null;
+  for (const n of notes) {
+    if (noteIds.has(n.id)) continue;
+    noteIds.add(n.id);
+    docs.push(last = Object.assign(newDoc({ text: n.text.replace(/\r\n?/g, '\n') }), { note: n.id }));
+  }
+  untold = notes.map(n => n.id);
+  if (front) {
+    document.querySelectorAll('dialog[open]:not(#setup)').forEach(d => d.close()); // closing setup would mark first run done
+    closePalette();
+    closeMenu();
+  }
+  if (last && (front || !active)) activate(last);
+  else if (last) { renderTabs(); flash(notes.length > 1 ? 'Your quick notes are in new tabs' : 'Your quick note is in a new tab'); }
+  saveSession();
 });
 
 // Drag files or a folder onto the window.
@@ -628,7 +642,7 @@ function sessionData() {
       const dirty = isDirty(d);
       return {
         path: d.path, title: d.title, lang: d.lang, wrap: d.wrap, eol: d.eol, encoding: d.encoding, bom: d.bom, mtime: d.mtime,
-        view: d.view, table: d.table, source: d.source, sourceTime: d.sourceTime, near: d.near, pinned: d.pinned, picked: d.picked,
+        view: d.view, table: d.table, source: d.source, sourceTime: d.sourceTime, near: d.near, pinned: d.pinned, picked: d.picked, note: d.note,
         text: dirty || !d.path ? st.doc.toString() : undefined,
         saved: dirty && d.path ? d.saved.toString() : undefined,
         anchor: st.selection.main.anchor, head: st.selection.main.head, scroll: d.scroll,
@@ -637,7 +651,7 @@ function sessionData() {
   };
 }
 
-const lostNote = copy => toast(`Recto couldn't read your tabs from last time, so it kept a copy: ${copy}`);
+const lostNote = (copy, what = 'your tabs from last time') => toast(`Recto couldn't read ${what}, so it kept a copy: ${copy}`);
 let sessionTrouble = false;
 function saveSession() {
   clearTimeout(sessionTimer);
@@ -646,6 +660,7 @@ function saveSession() {
   if (!ok && !sessionTrouble) toast("Recto can't keep your unsaved tabs right now. Is the disk full? Save your work to be safe.");
   sessionTrouble = !ok;
   if (typeof ok === 'string') lostNote(ok);
+  if (ok && untold.length) api.quickTaken(untold.splice(0));
   return !!ok;
 }
 
@@ -715,9 +730,10 @@ async function restoreTab(s, gone, away) {
   }
   const len = (text || '').length;
   const selection = EditorSelection.single(Math.min(s.anchor || 0, len), Math.min(s.head || 0, len));
+  if (s.note) noteIds.add(s.note);
   const d = newDoc({ path: s.path, title: s.title, text: text || '', saved, lang: s.lang, wrap: s.wrap, eol, encoding, bom, mtime, selection });
   d.scroll = s.scroll || 0;
-  return Object.assign(d, { table: s.table, source: s.source, sourceTime: s.sourceTime, near: s.near, pinned: s.pinned, picked: s.picked, missing, changedOnDisk: changed });
+  return Object.assign(d, { table: s.table, source: s.source, sourceTime: s.sourceTime, near: s.near, pinned: s.pinned, picked: s.picked, note: s.note, missing, changedOnDisk: changed });
 }
 
 // ---------- status bar ----------
@@ -1228,14 +1244,6 @@ function isDark() {
   return settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
 }
 
-const FONTS = {
-  serif: "'Sitka Text', Georgia, Cambria, serif",
-  sans: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
-  mono: 'var(--font-mono)',
-};
-
-// A font name picked from the list, or one of the three built-in styles.
-const readStack = f => FONTS[f] || (f ? `"${f}", ${FONTS.serif}` : FONTS.serif);
 const codeStack = f => (f ? `"${f}", var(--font-mono)` : 'var(--font-mono)');
 
 // A font is installed if naming it changes how text measures, against two different fallbacks.
@@ -1639,7 +1647,7 @@ const PREFS = [
   ['Saving', [
     ['trimOnSave', 'Trim spaces at line ends on save'], ['saveOnBlur', 'Save when Recto loses focus'], ['history', 'Keep earlier versions'], ['keepDrafts', 'Keep closed drafts for 30 days'],
   ]],
-  ['Shortcuts', [['quickNote', "Ctrl+Alt+N opens a new note from any app while Recto's open"]]],
+  ['Windows', [['quickNote', 'Quick note with Ctrl+Alt+N, over any app'], ['background', 'Always ready: start with Windows, stay next to the clock']]],
   ['Online', [['autoUpdate', 'Check for updates when Recto starts'], ['webImages', 'Show pictures from the web in Preview']]],
 ];
 let clearArmed = false;
@@ -1700,6 +1708,16 @@ async function renderPrefs() {
         warn.textContent = 'Another app is using Ctrl+Alt+N';
         s.append(warn);
       }
+    }
+    if (title === 'Windows') {
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.append(prefButton('Open .txt files with Recto…', 'txt', async () => {
+        prefsEl.close();
+        if (await api.setTxtApp()) toast('Pick Recto in the box Windows opens, then click Always.');
+        else flash('That only works in the installed app');
+      }));
+      s.append(row);
     }
     if (title !== 'Saving') continue;
     const row = document.createElement('div');
@@ -1773,6 +1791,7 @@ function openSetup() {
   f.menu.value = settings.shellMenu === false ? 'off' : 'on';
   f.desktop.value = settings.desktopShortcut === false ? 'off' : 'on';
   f.start.value = settings.startBlank ? 'blank' : 'resume';
+  f.background.value = settings.background ? 'on' : 'off';
   if (!setupEl.open) setupEl.showModal();
   f.querySelector('.go').focus();
 }
@@ -1788,9 +1807,9 @@ setupForm.addEventListener('change', e => {
 // Sounds good, Skip and Esc all count as done, so the note only ever shows once by itself.
 setupEl.addEventListener('close', async () => {
   settings.setupDone = true;
-  const save = { setupDone: true };
+  const save = { setupDone: true, background: settings.background };
   if (setupEl.returnValue === 'done') {
-    Object.assign(save, { shellMenu: setupForm.menu.value === 'on', desktopShortcut: setupForm.desktop.value === 'on' });
+    Object.assign(save, { shellMenu: setupForm.menu.value === 'on', desktopShortcut: setupForm.desktop.value === 'on', background: setupForm.background.value === 'on' });
     Object.assign(settings, save);
     await api.setupShell({ menu: save.shellMenu, desktop: save.desktopShortcut });
   }
@@ -2445,7 +2464,12 @@ function openWelcome() {
   else if (!active) activate(null);
   document.body.classList.add('ready');
   if (st.lost) lostNote(st.lost);
+  api.quickReady();
   if (!settings.setupDone) openSetup();
+  else if (st.settings.background === undefined && $('#toast').hidden) { // once, for anyone who had Recto before it could do this
+    api.saveSettings({ background: false });
+    if (settings.quickNote) toast('New: Ctrl+Alt+N opens a small note over any app. Settings (Ctrl+,) can keep it ready all the time.');
+  }
 })();
 
 // For poking at Recto from the console.

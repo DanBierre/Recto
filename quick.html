@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en-NZ" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+  <title>Quick note</title>
+  <link rel="stylesheet" href="dist/styles.css">
+</head>
+<body class="quick">
+  <header>
+    <svg class="nib" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 92C43 76 30 66 23 54C17 43 20 32 27 23L33 11H67L73 23C80 32 83 43 77 54C70 66 57 76 50 92Z"/><path d="M50 50V93" class="cut"/><circle cx="50" cy="46" r="8" class="cut"/></svg>
+    <span id="state" role="status"></span>
+  </header>
+  <textarea id="note" aria-label="Quick note" placeholder="Jot something down"></textarea>
+  <footer>
+    <span class="hint">Esc tucks it away</span>
+    <button class="btn" id="open" title="Moves it to a tab (Ctrl+O)">Open in Recto</button>
+    <button class="btn go" id="copy" title="Copies all of it, and keeps it in Recto">Copy <kbd>Ctrl+Enter</kbd></button>
+  </footer>
+  <script src="dist/quick.js"></script>
+</body>
+</html>

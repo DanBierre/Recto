@@ -57,8 +57,10 @@
       "history.js",
       "drafts.js",
       "safe-write.js",
+      "words-file.js",
       "winmenu.js",
       "index.html",
+      "quick.html",
       "dist/**",
       "assets/icon.ico"
     ],

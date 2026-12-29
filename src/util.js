@@ -36,6 +36,14 @@ export function relUrl(from, to) {
   return '../'.repeat(a.length - same) + b.slice(same).map(s => encodeURIComponent(s) + '/').join('');
 }
 
+// A font name picked from the list, or one of the three built-in styles.
+export const FONTS = {
+  serif: "'Sitka Text', Georgia, Cambria, serif",
+  sans: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
+  mono: 'var(--font-mono)',
+};
+export const readStack = f => FONTS[f] || (f ? `"${f}", ${FONTS.serif}` : FONTS.serif);
+
 // Sublime-style fuzzy match: every query char must appear in order.
 // Scores reward consecutive runs, word starts and matches in the file name.
 export function fuzzy(query, text) {

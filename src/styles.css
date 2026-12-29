@@ -831,3 +831,19 @@ body.layout-page .cm-activeLine, body.measure #editor.prose .cm-activeLine { bac
 #side .side-bar button { padding: 0 6px; border-radius: 6px; font-size: 14px; }
 #side .side-bar button:hover { background: var(--active-line); }
 #side .side-ed { flex: 1; min-height: 0; }
+
+/* ---------- quick note: a window of its own (quick.html) ---------- */
+body.quick { grid-template-rows: 34px minmax(0, 1fr) auto; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.quick header { display: flex; align-items: center; gap: 10px; padding: 0 16px; -webkit-app-region: drag; }
+.quick .nib { width: 16px; height: 16px; flex: none; fill: var(--text-3); }
+.quick .nib .cut { fill: var(--surface); stroke: var(--surface); stroke-width: 5; }
+.quick #state { color: var(--amber); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick textarea {
+  margin: 0; padding: 4px 24px 12px; border: 0; outline: 0; resize: none; background: none; color: var(--text); caret-color: var(--ink);
+  font: var(--font-size)/1.6 var(--font-read); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+}
+.quick textarea::placeholder { color: var(--text-3); }
+.quick footer { display: flex; align-items: center; gap: 8px; padding: 10px 14px 12px 24px; }
+.quick .hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: 12px; }
+.quick .btn kbd { font-size: 10px; letter-spacing: 0; text-transform: none; }
+.quick .go { color: var(--ink); border-color: var(--ink); }

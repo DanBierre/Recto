@@ -3,7 +3,7 @@ const esbuild = require('esbuild');
 
 const watch = process.argv.includes('--watch');
 const opts = {
-  entryPoints: { app: 'src/app.js', styles: 'src/styles.css' },
+  entryPoints: { app: 'src/app.js', quick: 'src/quick.js', styles: 'src/styles.css' },
   outdir: 'dist',
   bundle: true,
   format: 'iife',
