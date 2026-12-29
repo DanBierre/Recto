@@ -10,17 +10,8 @@ function writeAtomic(p, buf) {
   try { if (fs.statSync(target).nlink > 1) { fs.writeFileSync(target, buf); return; } } catch {}
   const tmp = path.join(path.dirname(target), `.${path.basename(target)}.recto-tmp`);
   try {
-    // Start from a copy, so what Windows keeps with the file (hidden, a download's mark) carries over. Limit: the "created" date doesn't.
-    // A temp left by an earlier crash just gets reused.
-    let copied = false;
-    if (process.platform === 'win32') try {
-      fs.accessSync(target, fs.constants.W_OK); // a read-only file's copy would be read-only too, and stuck there
-      fs.copyFileSync(target, tmp);
-      copied = true;
-    } catch {}
-    const fd = fs.openSync(tmp, copied ? 'r+' : 'w'); // 'w' is refused on a hidden file
+    const fd = fs.openSync(tmp, 'w'); // a temp left by an earlier crash just gets reused
     try {
-      fs.ftruncateSync(fd, 0);
       fs.writeFileSync(fd, buf);
       try { fs.fsyncSync(fd); } catch {} // best effort: some virtual drives refuse a flush, and the save should still work
     } finally { fs.closeSync(fd); }

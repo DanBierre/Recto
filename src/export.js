@@ -3,17 +3,7 @@
 import { Marked } from 'marked';
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-// &copy; and friends as the characters they stand for. The app's own page knows all two thousand; plain Node knows the basics.
-const BASIC = { amp: '&', lt: '<', gt: '>', quot: '"', nbsp: '\u00a0' };
-let box = null;
-const unent = s => String(s).replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z][a-z\d]*));/gi, (m, dec, hex, name) => {
-  if (!name) { const n = dec ? Number(dec) : parseInt(hex, 16); return n && n <= 0x10ffff ? String.fromCodePoint(n) : m; }
-  if (BASIC[name]) return BASIC[name];
-  if (!globalThis.document) return m;
-  box ||= document.createElement('textarea');
-  box.innerHTML = m;
-  return box.value;
-});
+const unent = s => String(s).replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
 
 // ---------- Markdown, Recto's way ----------
 // Tags people really mean as HTML. Anything else in angle brackets, like "Dear <name>", is words, and stays as words.
@@ -58,20 +48,14 @@ const marked = new Marked({
     },
   },
 });
-// Pictures and links that start from the note's own folder, pointed there from somewhere else.
-const local = href => !!href && !/^([a-z][a-z\d+.-]*:|[\\/#])/i.test(href);
-const pointBack = way => t => {
-  if ((t.type === 'image' || t.type === 'link') && local(t.href)) t.href = way + t.href;
-  else if (t.type === 'html') t.text = t.text.replace(/(<img\b[^>]*?\ssrc=["'])([^"']+)/gi, (m, a, src) => (local(src) ? a + way + src : m));
-};
-// `web: false` puts a label where a picture from the internet would go. `way` leads from the page's folder to the note's.
-export function renderMarkdown(text, { web = true, way = '' } = {}) {
+// `web: false` puts a label where a picture from the internet would go.
+export function renderMarkdown(text, { web = true } = {}) {
   webPictures = web;
-  try { return marked.parse(text, way ? { walkTokens: pointBack(way) } : undefined); } finally { webPictures = true; }
+  try { return marked.parse(text); } finally { webPictures = true; }
 }
 // Text as a page body: Markdown rendered, notes with their line breaks kept, code in a fixed-width font.
-export const bodyHtml = ({ text, markdown = false, mono = false, web, way }) => (markdown
-  ? renderMarkdown(text, { web, way })
+export const bodyHtml = ({ text, markdown = false, mono = false, web }) => (markdown
+  ? renderMarkdown(text, { web })
   : `<div class="plain${mono ? ' mono' : ''}">${mono ? esc(text) : rubyHtml(esc(text))}</div>`);
 
 // ---------- a printable page (PDF, print, HTML export) ----------
@@ -98,8 +82,8 @@ ${PAGE}
 .plain.mono{font:10pt/1.5 Consolas,monospace}
 @media screen{body{padding:40px 24px}}`;
 
-export function docHtml({ text, markdown = false, mono = false, title = 'Untitled', base = '', way = '', font = '"Segoe UI",system-ui,sans-serif' }) {
-  const body = bodyHtml({ text, markdown, mono, way });
+export function docHtml({ text, markdown = false, mono = false, title = 'Untitled', base = '', font = '"Segoe UI",system-ui,sans-serif' }) {
+  const body = bodyHtml({ text, markdown, mono });
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>${base ? `<base href="${esc(base)}">` : ''}<style>${PAPER(font)}</style></head><body>${body}</body></html>`;
 }
 
@@ -114,7 +98,6 @@ function plainInline(tokens = []) {
     if (t.type === 'html') return htmlWords(t.text);
     if (t.type === 'checkbox') return t.checked ? '☑ ' : '☐ ';
     if (t.type === 'ruby') return t.raw;
-    if (t.type === 'codespan') return t.text; // code means what it says
     if (t.type === 'link') return plainInline(t.tokens) + address(t);
     if (t.tokens) return plainInline(t.tokens);
     return unent(t.text ?? '');
@@ -172,7 +155,7 @@ function runs(tokens = [], f = {}) {
       }
       case 'checkbox': return run(t.checked ? '☑ ' : '☐ ', f);
       case 'ruby': return `<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="11"/><w:hpsRaise w:val="20"/><w:hpsBaseText w:val="22"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="11"/></w:rPr><w:t>${xmlEsc(t.reading)}</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>${xmlEsc(t.base)}</w:t></w:r></w:rubyBase></w:ruby></w:r>`;
-      case 'codespan': return run(t.text, { ...f, code: true });
+      case 'codespan': return run(unent(t.text), { ...f, code: true });
       case 'br': return '<w:r><w:br/></w:r>';
       case 'image': return run(`[${t.text || 'image'}]`, f);
       case 'html': return run(htmlWords(t.text), f);
@@ -218,14 +201,7 @@ function blocks(tokens, { quote = false, level = 0 } = {}) {
             if (c.type === 'checkbox') { box = runs([c]); continue; }
             if (c.type === 'list') { out.push(blocks([c], { quote, level: level + 1 })); continue; }
             if (c.type === 'space') continue;
-            const mine = { indent: 360 + level * 360 + 300 };
-            if (['table', 'code', 'blockquote', 'html', 'hr'].includes(c.type)) {
-              if (first) out.push(para(box || run(mark), mine));
-              first = false;
-              out.push(blocks([c], { quote, level: level + 1 }));
-              continue;
-            }
-            out.push(para((first ? box || run(mark) : '') + runs(c.tokens || [{ text: c.text || '' }]), mine));
+            out.push(para((first ? box || run(mark) : '') + runs(c.tokens || [{ text: c.text || '' }]), { indent: 360 + level * 360 + 300 }));
             first = false;
           }
         });

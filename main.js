@@ -1,23 +1,18 @@
 // Recto main process: window, files, settings and session on disk.
-const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, screen, nativeImage, globalShortcut, Tray, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, Menu, session, screen, nativeImage, globalShortcut } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { decode, encode } = require('./encoding');
 const { addVersion, keepOriginal, listVersions, readVersion, historySize, clearHistory } = require('./history.js');
 const { writeAtomic } = require('./safe-write');
-const { wordsFile } = require('./words-file');
 const { keepDraft, listDrafts, dropDraft } = require('./drafts');
 const { zip, docxText } = require('./zip');
 const { menuCommands } = require('./winmenu');
-const matcher = require('./match');
 const { execFile } = require('child_process');
-const { randomUUID } = require('crypto');
 
 const userDir = app.getPath('userData');
 const settingsFile = path.join(userDir, 'settings.json');
 const sessionFile = path.join(userDir, 'session.json');
-const sessionStore = wordsFile(sessionFile);
-const quickStore = wordsFile(path.join(userDir, 'quick.json'));
 const histRoot = path.join(userDir, 'history');
 
 // The app used to be called Fude. Bring its settings and unsaved tabs across once.
@@ -37,18 +32,19 @@ const first = app.requestSingleInstanceLock();
 if (!first) app.quit();
 let listening = false; // true once the page has asked for its state, so it can hear 'open-files'
 
-app.on('second-instance', (_e, argv, cwd) => {
-  const files = filesFromArgv(argv, cwd);
+app.on('second-instance', (_e, argv) => {
+  const files = filesFromArgv(argv);
   // Opening several files from Explorer starts a Recto for each, faster than the first one can get ready. Hold on to them.
   if (!listening) pendingFiles.push(...files);
-  if (argv.includes('--background') || !app.isReady()) return; // Windows starting it a second time: nothing to show
-  showMain();
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
   if (files.length && listening) win.webContents.send('open-files', files);
 });
 
-function filesFromArgv(argv, cwd = process.cwd()) {
-  // Skip the exe (and "." when run with `electron .`), keep real files. A bare name means the folder it was typed in.
-  return argv.slice(1).filter(a => a && !a.startsWith('-') && a !== '.').map(a => path.resolve(cwd, a)).filter(p => fs.existsSync(p));
+function filesFromArgv(argv) {
+  // Skip the exe (and "." when run with `electron .`), keep real files.
+  return argv.slice(1).filter(a => !a.startsWith('-') && a !== '.' && fs.existsSync(a)).map(a => path.resolve(a));
 }
 
 function readJson(file, fallback) {
@@ -62,30 +58,20 @@ function writeJson(file, data) {
 
 // First-paint colours; the renderer sends the real ones from its CSS once it loads.
 const START = {
-  mono: [{ bg: '#fafafa', fg: '#464646' }, { bg: '#161616', fg: '#b0b0b0' }],
   warm: [{ bg: '#f5f2eb', fg: '#5f5a51' }, { bg: '#151413', fg: '#b0a99d' }],
+  cool: [{ bg: '#fbfbfc', fg: '#5d6370' }, { bg: '#111317', fg: '#a3a9b5' }],
   sage: [{ bg: '#f1f3ec', fg: '#59614f' }, { bg: '#121512', fg: '#a2ab9c' }],
   rose: [{ bg: '#f8f1ef', fg: '#6b5a58' }, { bg: '#161218', fg: '#ad9fae' }],
 };
-const ownPaper = c => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '');
-const startColours = (dark, tone, paper) => { const c = (START[tone] || START.mono)[dark ? 1 : 0]; return ownPaper(paper) ? { ...c, bg: paper } : c; };
+const startColours = (dark, tone) => (START[tone] || START.warm)[dark ? 1 : 0];
 
-// Bring Recto's window up, or open one if there's only the icon by the clock.
-function showMain() {
-  if (!win) return createWindow();
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
-}
-
-const BAR = 40; // the window buttons
 function createWindow() {
   const settings = readJson(settingsFile, {});
   const b = { ...settings.bounds };
   // A saved position on a monitor that's gone would open the window out of reach.
   if (b.x != null && !screen.getAllDisplays().some(({ workArea: w }) => b.x + 100 > w.x && b.x < w.x + w.width - 100 && b.y >= w.y - 20 && b.y < w.y + w.height - 50)) { delete b.x; delete b.y; }
   const dark = settings.theme === 'dark' || (settings.theme !== 'light' && nativeTheme.shouldUseDarkColors);
-  const c = startColours(dark, settings.tone, settings.paper);
+  const c = startColours(dark, settings.tone);
   win = new BrowserWindow({
     width: b.width || 1100,
     height: b.height || 760,
@@ -94,7 +80,7 @@ function createWindow() {
     show: false,
     backgroundColor: c.bg,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: c.bg, symbolColor: c.fg, height: BAR },
+    titleBarOverlay: { color: c.bg, symbolColor: c.fg, height: 38 },
     icon: path.join(__dirname, 'assets', 'icon.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -127,18 +113,9 @@ function createWindow() {
   win.on('close', () => {
     const s = readJson(settingsFile, {});
     s.bounds = { ...win.getNormalBounds(), maximized: win.isMaximized() };
-    try { writeJson(settingsFile, s); } catch {} // a full disk costs the window's place, nothing more
+    writeJson(settingsFile, s);
   });
-  win.webContents.on('will-prevent-unload', () => { quitting = false; }); // it stayed open to ask about unsaved words
-  win.on('focus', handOver);
-  win.on('closed', () => {
-    win = null;
-    listening = takesNotes = false;
-    watchFolder(null); // by the clock, Recto shouldn't hold on to your folders and files
-    watchFiles([]);
-    if (!background) return app.quit(); // the hidden quick note doesn't keep Recto going by itself
-    setTimeout(updateQuietly, 3000);
-  });
+  win.on('closed', () => { win = null; });
 }
 
 Menu.setApplicationMenu(null);
@@ -149,18 +126,11 @@ app.whenReady().then(() => {
   const have = session.defaultSession.availableSpellCheckerLanguages;
   const lang = ['en-NZ', 'en-GB', 'en-AU', 'en-US'].find(l => have.includes(l));
   if (lang) session.defaultSession.setSpellCheckerLanguages([lang]);
-  const s = readJson(settingsFile, {});
-  // Started by Windows, or by an update that ran while Recto was only an icon: stay out of sight.
-  const quiet = process.argv.includes('--background') || process.argv.includes('--updated');
-  if (process.argv.includes('--background') && !s.background) return app.quit(); // switched off since
-  if (s.background) setBackground(true);
-  if (!(quiet && s.background && !pendingFiles.length)) createWindow();
-  if (s.quickNote !== false) setQuickNote(true);
+  createWindow();
+  if (readJson(settingsFile, {}).quickNote !== false) setQuickNote(true);
   startupUpdateCheck();
 });
-app.on('window-all-closed', () => { if (!background) app.quit(); });
-let quitting = false;
-app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => app.quit());
 
 // Recto's only trip online is the update check, which has a session of its own. A web picture in a Markdown note
 // would be a second one, so previews, prints and exports don't fetch them unless the setting says so.
@@ -178,129 +148,16 @@ function stayOffline() {
   });
 }
 
-// ---------- quick note: Ctrl+Alt+N, over any app ----------
-// The note being written, and finished ones on their way to a tab. It's on disk until Recto's own session has it.
+// Ctrl+Alt+N opens a new note from any app, but only while Recto is open: nothing stays running after.
 const QUICK_NOTE = 'Control+Alt+N';
-let quick = { text: '', done: [] }, quickLost = null, quickWin = null;
-let takesNotes = false; // true once Recto's window has its tabs back and can take more
-const quickReady = quickStore.load().then(({ data, lost }) => {
-  if (data) quick = { text: String(data.text || ''), done: Array.isArray(data.done) ? data.done : [] };
-  quickLost = lost || null;
-});
-const keepQuick = next => { try { const r = quickStore.save(next); if (r !== true) quickLost = r; quick = next; return true; } catch { return false; } };
-
-function quickLook() {
-  const s = readJson(settingsFile, {});
-  const dark = s.theme === 'dark' || (s.theme !== 'light' && nativeTheme.shouldUseDarkColors);
-  return { dark, tone: s.tone || 'mono', paper: s.paper || '', ink: s.ink || '', font: s.font || 'sans', fontSize: s.fontSize || 17, spellcheck: s.spellcheck !== false };
-}
-
-function makeQuick() {
-  const { dark, tone, paper } = quickLook();
-  quickWin = new BrowserWindow({
-    width: 480, height: 300, minWidth: 360, minHeight: 190, show: false,
-    frame: false, alwaysOnTop: true, skipTaskbar: true, minimizable: false, maximizable: false, fullscreenable: false,
-    title: 'Quick note', icon: path.join(__dirname, 'assets', 'icon.ico'), backgroundColor: startColours(dark, tone, paper).bg,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: true },
-  });
-  const w = quickWin;
-  w.loadFile(path.join(__dirname, 'quick.html'));
-  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  w.webContents.on('will-navigate', e => e.preventDefault()); // a file dropped on it would replace the page
-  w.webContents.on('context-menu', (_e, p) => {
-    const fix = p.dictionarySuggestions.slice(0, 5).map(label => ({ label, click: () => w.webContents.replaceMisspelling(label) }));
-    if (p.misspelledWord) fix.push({ label: `Add "${p.misspelledWord}" to dictionary`, click: () => w.webContents.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' });
-    Menu.buildFromTemplate([...fix, { role: 'cut', enabled: p.editFlags.canCut }, { role: 'copy', enabled: p.editFlags.canCopy }, { role: 'paste' }, { role: 'selectAll' }]).popup({ window: w });
-  });
-  w.on('close', e => { if (!quitting && (win || background)) { e.preventDefault(); w.webContents.send('quick:tuck'); } }); // Alt+F4 tucks it away too, once it's saved
-  w.webContents.on('will-prevent-unload', () => { quitting = false; w.show(); }); // it couldn't be saved, so it stayed
-  w.on('hide', () => {
-    saveQuickPlace(w);
-    setTimeout(updateQuietly, 3000);
-  });
-  w.on('closed', () => { quickWin = null; });
-}
-
-// Where you last left it, if that's on the screen the mouse is on. Otherwise near the top, in the middle.
-function placeQuick() {
-  const { workArea: a } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const was = readJson(settingsFile, {}).quickPlace || {};
-  const width = Math.min(was.width || 480, a.width), height = Math.min(was.height || 300, a.height);
-  const inside = was.x >= a.x && was.y >= a.y && was.x + width <= a.x + a.width && was.y + height <= a.y + a.height;
-  quickWin.setBounds(inside ? { x: was.x, y: was.y, width, height } : { x: Math.round(a.x + (a.width - width) / 2), y: Math.round(a.y + a.height * 0.16), width, height });
-}
-function saveQuickPlace(w) {
-  const s = readJson(settingsFile, {}), b = w.getBounds();
-  if (JSON.stringify(s.quickPlace) === JSON.stringify(b)) return;
-  try { writeJson(settingsFile, { ...s, quickPlace: b }); } catch {}
-}
-
-async function quickNote() {
-  await quickReady;
-  if (!quickWin) {
-    makeQuick();
-    await new Promise(done => quickWin.once('ready-to-show', done));
-    if (!quickWin) return;
-  } else if (quickWin.isVisible()) {
-    if (quickWin.isFocused()) { quickWin.webContents.send('quick:tuck'); return; } // the same keys put it away
-    return quickWin.focus();
-  }
-  placeQuick();
-  quickWin.webContents.send('quick:show', { look: quickLook(), text: quick.text });
-  quickWin.show();
-  quickWin.focus();
+function quickNote() {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  win.webContents.send('quick-note');
 }
 globalThis.__quickNote = quickNote; // so it can be run without pressing the keys
-
-const fromQuick = e => !!quickWin && e.sender === quickWin.webContents;
-ipcMain.handle('quick:load', async () => { await quickReady; return { look: quickLook(), text: quick.text, lost: !!quickLost }; });
-ipcMain.on('quick:saveSync', (e, text) => { e.returnValue = fromQuick(e) && keepQuick({ ...quick, text: String(text) }); });
-ipcMain.handle('quick:save', (e, text) => fromQuick(e) && keepQuick({ ...quick, text: String(text) }));
-ipcMain.handle('quick:hide', () => { quickWin?.hide(); });
-ipcMain.handle('quick:done', (e, text, how) => {
-  if (!fromQuick(e)) return false;
-  if (text && !keepQuick({ text: '', done: [...quick.done, { id: randomUUID(), text: String(text) }] })) return false;
-  if (how === 'copy') clipboard.writeText(String(text).replace(/\n/g, '\r\n'));
-  if (how !== 'new') quickWin.hide();
-  if (how === 'open') { frontNote = true; showMain(); }
-  handOver();
-  return true;
-});
-
-// Give Recto's window the finished notes, and the current one too once it's been tucked away.
-// They stay in quick.json until the window says its own session has them.
-let frontNote = false; // true when you asked to see it, not just keep it
-function handOver() {
-  if (!win || !takesNotes) return;
-  if (quick.text.trim() && !quickWin?.isVisible()) keepQuick({ text: '', done: [...quick.done, { id: randomUUID(), text: quick.text }] });
-  if (quick.done.length || frontNote || quickLost) win.webContents.send('quick:notes', quick.done, frontNote, quickLost);
-  frontNote = false;
-  quickLost = null;
-}
-ipcMain.handle('quick:ready', async () => { await quickReady; takesNotes = true; handOver(); });
-ipcMain.handle('quick:taken', (_e, ids) => keepQuick({ ...quick, done: quick.done.filter(n => !ids.includes(n.id)) }));
-
-// ---------- always ready: an icon by the clock, from when Windows starts ----------
-let background = false, tray = null, dailyCheck = 0;
-function setBackground(on) {
-  background = on;
-  clearInterval(dailyCheck);
-  if (!on) { tray?.destroy(); tray = null; return; }
-  if (!tray) {
-    tray = new Tray(path.join(__dirname, 'assets', 'icon.ico'));
-    tray.setToolTip('Recto');
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: 'Quick note', accelerator: 'Ctrl+Alt+N', registerAccelerator: false, click: quickNote },
-      { label: 'Open Recto', click: showMain },
-      { type: 'separator' },
-      { label: 'Quit Recto', click: () => app.quit() },
-    ]));
-    tray.on('click', showMain);
-  }
-  // Ready before you ask, so the note opens at once.
-  setTimeout(() => { if (background && !quickWin && readJson(settingsFile, {}).quickNote !== false) makeQuick(); }, 1500);
-  dailyCheck = setInterval(startupUpdateCheck, 24 * 60 * 60 * 1000); // it may not be restarted for weeks
-}
 // False when another app already holds the keys.
 function setQuickNote(on) {
   if (!on) { globalShortcut.unregister(QUICK_NOTE); return true; }
@@ -311,14 +168,13 @@ ipcMain.handle('quicknote:status', () => globalShortcut.isRegistered(QUICK_NOTE)
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 // ---------- state ----------
-ipcMain.handle('state:load', async () => {
-  const { data: session, lost } = await sessionStore.load();
+ipcMain.handle('state:load', () => {
   const files = pendingFiles;
   pendingFiles = [];
   listening = true;
   return {
     settings: readJson(settingsFile, {}),
-    session, lost,
+    session: readJson(sessionFile, null),
     files,
     systemDark: nativeTheme.shouldUseDarkColors,
     version: app.getVersion(),
@@ -327,11 +183,6 @@ ipcMain.handle('state:load', async () => {
 
 ipcMain.handle('settings:save', (_e, partial) => {
   if ('webImages' in partial) webImages = partial.webImages === true;
-  if ('background' in partial) {
-    setBackground(partial.background === true);
-    // Only when you choose it: doing this at every start would undo switching it off in Windows. A dev run would register electron.exe.
-    if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: background, name: 'Recto', args: ['--background'] });
-  }
   writeJson(settingsFile, { ...readJson(settingsFile, {}), ...partial });
 });
 
@@ -350,22 +201,13 @@ ipcMain.handle('setup:shell', async (_e, { menu, desktop }) => {
   return true;
 });
 
-// Windows only lets you choose the app for .txt yourself. This opens its own "How do you want to open this?" box.
-ipcMain.handle('setup:txt', () => {
-  if (!app.isPackaged) return false;
-  const f = path.join(app.getPath('temp'), 'Recto opens text files now.txt');
-  fs.writeFileSync(f, "That's it. Double-click a text file and it opens here.\r\n");
-  execFile('OpenWith.exe', [f]);
-  return true;
-});
-
 ipcMain.on('session:saveSync', (e, session) => {
-  try { e.returnValue = sessionStore.save(session); } catch { e.returnValue = false; }
+  try { writeJson(sessionFile, session); e.returnValue = true; } catch { e.returnValue = false; }
 });
 
 ipcMain.handle('window:theme', (_e, { bg, fg }) => {
   if (!win) return;
-  win.setTitleBarOverlay({ color: bg, symbolColor: fg, height: BAR });
+  win.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 38 });
   win.setBackgroundColor(bg);
 });
 
@@ -382,23 +224,14 @@ nativeTheme.on('updated', () => win?.webContents.send('system-theme', nativeThem
 // ---------- files ----------
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
 
-function readError(err) {
-  switch (err.code) {
-    case 'ENOENT': return 'File not found.';
-    case 'EBUSY': return 'another program is using it.';
-    case 'EPERM': case 'EACCES': return "Windows won't let Recto open it.";
-    default: return err.message;
-  }
-}
-
 // `asText` opens a picture that's really text (an .svg you're editing) as text. `encoding` is the one to expect (see decode).
-function readFile(p, { asText = false, encoding, exact, max = MAX_BYTES } = {}) {
+function readFile(p, { asText = false, encoding, exact } = {}) {
   try {
     const host = /^[\\/]{2}([^\\/]+)/.exec(p);
     if (host) servers.add(host[1].toLowerCase());
     const st = fs.statSync(p);
     if (st.isDirectory()) return { path: p, dir: true };
-    if (st.size > max) return { path: p, error: 'That file is over 50 MB, which is too big for Recto.' };
+    if (st.size > MAX_BYTES) return { path: p, error: 'That file is over 50 MB, which is too big for Recto.' };
     const ext = path.extname(p).slice(1).toLowerCase();
     if (!asText && IMAGES.has(ext)) return { path: p, view: 'image', mtime: st.mtimeMs };
     if (!asText && ext === 'pdf') return { path: p, view: 'pdf', url: require('url').pathToFileURL(p).href, mtime: st.mtimeMs };
@@ -412,7 +245,7 @@ function readFile(p, { asText = false, encoding, exact, max = MAX_BYTES } = {}) 
   } catch (err) {
     // The whole drive or server being away isn't the same as the file being deleted.
     const away = !fs.existsSync(path.parse(p).root);
-    return { path: p, away, missing: err.code === 'ENOENT' && !away, error: away ? "its drive isn't connected." : readError(err) };
+    return { path: p, away, missing: err.code === 'ENOENT' && !away, error: away ? "its drive isn't connected." : err.code === 'ENOENT' ? 'File not found.' : err.message };
   }
 }
 
@@ -448,7 +281,7 @@ ipcMain.handle('image:save', (_e, notePath, bytes, name) => {
 
 // `expect` is the file's time when Recto last read or wrote it. If that has moved on, another program has saved since:
 // say so and write nothing.
-ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect, was) => {
+ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect) => {
   try {
     if (expect) {
       let now = null;
@@ -459,7 +292,7 @@ ipcMain.handle('file:write', (_e, p, content, encoding, bom, expect, was) => {
     // Text that Windows-1252 can't hold gets saved as UTF-8 rather than lost.
     if (!buf) { encoding = 'utf8'; bom = false; buf = encode(content, encoding, bom); }
     const keep = readJson(settingsFile, {}).history !== false;
-    if (keep) keepOriginal(histRoot, p, was); // what's on disk now, before we replace it
+    if (keep) keepOriginal(histRoot, p); // what's on disk now, before we replace it
     writeAtomic(p, buf);
     // Keep a copy for local history after the save returns; never fail or slow the save.
     setImmediate(() => { try { if (keep) addVersion(histRoot, p, content); } catch {} });
@@ -522,8 +355,7 @@ ipcMain.handle('folder:files', (_e, root) => listFiles(root));
 
 // Tell the page when files come and go in the open folder, so the sidebar and Go to file keep up.
 let folderWatch = null, folderTimer = 0;
-ipcMain.handle('folder:watch', (_e, root) => watchFolder(root));
-function watchFolder(root) {
+ipcMain.handle('folder:watch', (_e, root) => {
   folderWatch?.close();
   folderWatch = null;
   clearTimeout(folderTimer);
@@ -536,19 +368,19 @@ function watchFolder(root) {
     });
     folderWatch.on('error', () => {}); // an unplugged drive: the sidebar just stops updating
   } catch {}
-}
+});
 
 // Find in files. A newer search makes the older one give up.
 let searchId = 0;
 ipcMain.handle('folder:search', (_e, root, query) => searchFiles(listFiles(root), query));
-ipcMain.handle('files:search', (_e, paths, query, loose) => searchFiles(paths, query, loose));
-async function searchFiles(files, query, loose) {
+ipcMain.handle('files:search', (_e, paths, query) => searchFiles(paths, query));
+async function searchFiles(files, query) {
   const id = ++searchId;
-  const match = matcher(query, loose);
+  // Smart case: an all lower case query ignores case.
+  const fold = query === query.toLowerCase();
   const out = [];
   for (const f of files) {
     if (id !== searchId) return null;
-    if (loose && /^[\\/]{2}/.test(f)) continue; // as you type: a network drive that's away would hold up everything else
     let buf;
     try {
       const st = await fs.promises.stat(f);
@@ -559,41 +391,13 @@ async function searchFiles(files, query, loose) {
     if (r.binary) continue;
     const lines = r.content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
-      const hits = match(lines[i]);
-      if (!hits) continue;
-      out.push({ path: f, line: i + 1, hits, ...matcher.around(lines[i], hits) });
+      const col = (fold ? lines[i].toLowerCase() : lines[i]).indexOf(query);
+      if (col < 0) continue;
+      out.push({ path: f, line: i + 1, col, text: lines[i].slice(0, 300) });
       if (out.length >= 300) return out;
     }
   }
   return out;
-}
-
-// The top of each file, for the list on the left page: its first words and its shape.
-ipcMain.handle('files:heads', (_e, paths) => Promise.all(paths.slice(0, 60).map(fileHead)));
-async function fileHead(p) {
-  if (/^[\\/]{2}/.test(p)) return { path: p }; // a network drive can take seconds to answer
-  let h;
-  try {
-    h = await fs.promises.open(p);
-    const st = await h.stat();
-    if (!st.isFile()) return { path: p, missing: true };
-    let buf = Buffer.alloc(Math.min(st.size, 4000));
-    await h.read(buf, 0, buf.length, 0);
-    // Stop at a whole line, so half a letter at the cut doesn't throw off the encoding.
-    if (st.size > buf.length && buf[0] !== 0xff && buf[0] !== 0xfe) {
-      let end = buf.lastIndexOf(10);
-      if (end <= 0) { // one long line: step back over the last letter instead
-        end = buf.length;
-        while (end > buf.length - 3 && (buf[end - 1] & 0xc0) === 0x80) end--;
-        if (buf[end - 1] >= 0xc0) end--;
-      }
-      buf = buf.subarray(0, end);
-    }
-    const r = decode(buf);
-    return { path: p, mtime: st.mtimeMs, text: r.binary ? '' : r.content.replace(/\r\n?/g, '\n') };
-  } catch (err) {
-    return { path: p, missing: err.code === 'ENOENT' };
-  } finally { await h?.close().catch(() => {}); }
 }
 
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
@@ -604,14 +408,8 @@ function getUpdater() {
   if (updater) return updater;
   updater = require('electron-updater').autoUpdater; // loaded on first use so a normal start doesn't pay for it
   updater.logger = null;
-  updater.on('update-downloaded', info => { updateHere = true; win?.webContents.send('update:ready', info.version); updateQuietly(); });
+  updater.on('update-downloaded', info => win?.webContents.send('update:ready', info.version));
   return updater;
-}
-globalThis.__updater = getUpdater; // so an update can be played out without one
-// By the clock, Recto may never be closed. So it updates itself while there's nothing on screen, and comes back the same way.
-let updateHere = false;
-function updateQuietly() {
-  if (updateHere && background && !quitting && !win && !quickWin?.isVisible()) getUpdater().quitAndInstall(true, true);
 }
 ipcMain.handle('update:check', async () => {
   if (!app.isPackaged) return { error: 'Updates only work in the installed app.' };
@@ -632,8 +430,7 @@ function startupUpdateCheck() {
 
 // ---------- watch open files for outside changes ----------
 const watched = new Map();
-ipcMain.handle('file:watch', (_e, paths) => watchFiles(paths));
-function watchFiles(paths) {
+ipcMain.handle('file:watch', (_e, paths) => {
   const want = new Set(paths);
   for (const [p] of watched) if (!want.has(p)) { fs.unwatchFile(p); watched.delete(p); }
   for (const p of want) {
@@ -643,7 +440,7 @@ function watchFiles(paths) {
     fs.watchFile(p, { interval: 1000 }, fn);
     watched.set(p, fn);
   }
-}
+});
 
 // ---------- print and export ----------
 // Lay the page out in a hidden window, then print it or save it as a PDF.

@@ -43,11 +43,10 @@ function addVersion(root, filePath, text, now = new Date()) {
 
 // Before a save overwrites a file, keep what's on disk if history doesn't already hold it.
 // That covers a file edited elsewhere, and the first time Recto saves over a file it never saw.
-// `as` is the encoding it was last read or saved in, when that's known: a guess could store garbled words.
-function keepOriginal(root, filePath, as, now = new Date()) {
+function keepOriginal(root, filePath, now = new Date()) {
   try {
     if (fs.statSync(filePath).size > MAX_BYTES) return false;
-    const { content } = decode(fs.readFileSync(filePath), as);
+    const { content } = decode(fs.readFileSync(filePath));
     if (content === undefined) return false;
     return addVersion(root, filePath, content, new Date(now.getTime() - 1000)); // a second earlier, so it sorts before the new save
   } catch { return false; }

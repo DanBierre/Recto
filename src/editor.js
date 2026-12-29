@@ -1,8 +1,8 @@
 // Editor extensions: look, syntax colours, Sublime-style keys.
-import { EditorState, Compartment, EditorSelection, Prec, StateEffect, StateField } from '@codemirror/state';
+import { EditorState, Compartment, EditorSelection, Prec } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection,
-  dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, scrollPastEnd, highlightWhitespace, panels, Decoration,
+  dropCursor, rectangularSelection, crosshairCursor, highlightSpecialChars, scrollPastEnd, highlightWhitespace,
 } from '@codemirror/view';
 import {
   history, defaultKeymap, historyKeymap, indentWithTab, copyLineDown, moveLineUp, moveLineDown,
@@ -49,44 +49,20 @@ export const languageSetup = key => [
   key === 'text' || key === 'markdown' ? [] : autocompletion({ override: [completeAnyWord], icons: false, activateOnTypingDelay: 250 }),
 ];
 
-// A line in the margin beside each line you've changed since the last save.
-// ponytail: undoing back to the old words keeps the mark until you save; compare with the saved copy if that ever bothers anyone.
-export const clearFresh = StateEffect.define();
-const freshLine = Decoration.line({ class: 'cm-fresh' });
-const fresh = StateField.define({
-  create: () => Decoration.none,
-  update(marks, tr) {
-    if (tr.effects.some(e => e.is(clearFresh))) return Decoration.none;
-    if (!tr.docChanged) return marks;
-    marks = marks.map(tr.changes);
-    const add = [], has = new Set();
-    marks.between(0, tr.newDoc.length, from => { has.add(from); });
-    tr.changes.iterChangedRanges((_a, _b, from, to) => {
-      const last = tr.newDoc.lineAt(to).number;
-      for (let n = tr.newDoc.lineAt(from).number; n <= last && add.length < 2000; n++) {
-        const at = tr.newDoc.line(n).from;
-        if (!has.has(at)) { has.add(at); add.push(freshLine.range(at)); }
-      }
-    });
-    return add.length ? marks.update({ add, sort: true }) : marks;
-  },
-  provide: f => EditorView.decorations.from(f),
-});
-
 // Every colour is a CSS variable, so light and dark only swap :root values.
 const highlight = HighlightStyle.define([
   { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.definitionKeyword, t.operatorKeyword, t.tagName], color: 'var(--syn-keyword)' },
   { tag: [t.string, t.special(t.string), t.inserted, t.character], color: 'var(--syn-string)' },
-  { tag: [t.number, t.bool, t.null, t.unit], color: 'var(--syn-number)' },
+  { tag: [t.number, t.bool, t.null, t.atom, t.unit], color: 'var(--syn-number)' },
   { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: 'var(--syn-function)' },
   { tag: [t.typeName, t.className, t.namespace, t.annotation, t.self, t.changed], color: 'var(--syn-type)' },
-  { tag: [t.propertyName, t.attributeName, t.atom], color: 'var(--syn-property)' },
+  { tag: [t.propertyName, t.attributeName], color: 'var(--syn-property)' },
   { tag: [t.constant(t.name), t.standard(t.name), t.color], color: 'var(--syn-number)' },
   { tag: [t.operator, t.escape, t.regexp, t.punctuation, t.separator, t.bracket], color: 'var(--syn-operator)' },
   { tag: [t.comment, t.meta], color: 'var(--syn-comment)', fontStyle: 'italic' },
-  { tag: t.heading1, color: 'var(--text)', fontWeight: '400', fontSize: '1.75em', lineHeight: '1.4', letterSpacing: '-.012em' },
-  { tag: t.heading2, color: 'var(--text)', fontWeight: '600', fontSize: '1.12em', lineHeight: '1.5' },
-  { tag: t.heading3, color: 'var(--text)', fontWeight: '600' },
+  { tag: t.heading1, color: 'var(--text)', fontWeight: '600', fontSize: '1.5em', lineHeight: '1.4' },
+  { tag: t.heading2, color: 'var(--text)', fontWeight: '600', fontSize: '1.25em', lineHeight: '1.4' },
+  { tag: t.heading3, color: 'var(--text)', fontWeight: '600', fontSize: '1.1em' },
   { tag: t.heading, color: 'var(--text)', fontWeight: '600' },
   { tag: t.strong, fontWeight: '600' },
   { tag: t.emphasis, fontStyle: 'italic' },
@@ -99,11 +75,11 @@ const highlight = HighlightStyle.define([
 ]);
 
 const look = EditorView.theme({
-  '&': { height: '100%', color: 'var(--text)', backgroundColor: 'transparent', fontSize: 'var(--font-size)' },
+  '&': { height: '100%', color: 'var(--text)', backgroundColor: 'var(--page)', fontSize: 'var(--font-size)' },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': { fontFamily: 'var(--font-code, var(--font-mono))', lineHeight: '1.7', overflow: 'auto' },
-  '.cm-content': { padding: '20px 0 0', caretColor: 'var(--ink)' },
-  '.cm-line': { padding: '0 28px 0 20px' },
+  '.cm-content': { padding: '18px 0 0', caretColor: 'var(--ink)' },
+  '.cm-line': { padding: '0 28px 0 18px' },
   '.cm-cursor, .cm-dropCursor': { borderLeft: '2px solid var(--ink)' },
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground': { background: 'var(--mark-strong) !important' },
   '.cm-content ::selection': { background: 'transparent' },
@@ -125,8 +101,8 @@ const look = EditorView.theme({
   '.cm-tooltip-autocomplete > ul > li[aria-selected]': { background: 'var(--mark-strong)', color: 'var(--text)' },
   '.cm-completionIcon': { display: 'none' },
   '.cm-completionMatchedText': { textDecoration: 'none', color: 'var(--ink)', fontWeight: '500' },
-  '.cm-panels': { backgroundColor: 'transparent', color: 'var(--text)' },
-  '.cm-panels-top': { border: 'none' },
+  '.cm-panels': { backgroundColor: 'var(--page)', color: 'var(--text)' },
+  '.cm-panels-bottom': { borderTop: '1px solid var(--line)' },
   '.cm-specialChar': { color: 'var(--danger)' },
 });
 
@@ -187,10 +163,7 @@ export function extensions({ lang, wrap, lineNums, indent, spell, ws, quiet, onU
     crosshairCursor({ key: 'Alt' }),
     highlightActiveLine(),
     highlightSelectionMatches({ minSelectionLength: 2 }),
-    // Find lives on the left page, so it never sits over the words.
-    search({ top: true, createPanel: findPanel }),
-    panels({ topContainer: document.getElementById('find') }),
-    fresh,
+    search({ top: false, createPanel: findPanel }),
     // A dropped file opens in a tab of its own (app.js). Without this CodeMirror pastes its words in here as well.
     EditorView.domEventHandlers({ drop: e => e.dataTransfer?.files.length > 0 }),
     scrollPastEnd(),

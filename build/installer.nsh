@@ -20,6 +20,5 @@
     DeleteRegValue HKCU "Software\Classes\.docx\OpenWithProgids" "Recto.Read"
     DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "Recto.Read"
     Delete "$DESKTOP\Recto.lnk"
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Recto"
   ${endIf}
 !macroend
